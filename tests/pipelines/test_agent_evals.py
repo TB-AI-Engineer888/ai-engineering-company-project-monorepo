@@ -252,4 +252,169 @@ def test_router_does_not_call_the_rag_functions() -> None:
     assert "run_support_agent(" in source
     assert "retrieve" not in source
     assert "generate_answer" not in source
-    assert "data.pipelines" not in source  
+    assert "data.pipelines" not in source
+    assert "incident_routes" not in source
+    assert "load_product_rows" not in source
+
+
+def _fail_retrieve(*_args, **_kwargs):
+    raise AssertionError("retrieve must not run")
+
+
+def test_ticket_question_reads_the_incident_api_and_skips_the_rag(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("INCIDENTS_DB", str(tmp_path / "incidents.sqlite"))
+    api_dir = str(ROOT / "services" / "api")
+    if api_dir not in sys.path:
+        sys.path.insert(0, api_dir)
+    from incident_routes import router as incident_router
+    from incident_store import connect, create_incident
+
+    connection = connect()
+    try:
+        created = create_incident(
+            connection,
+            {
+                "title": "Check-in delay",
+                "description": "The front desk could not confirm the appointment.",
+                "category": "patient_experience",
+                "status": "open",
+                "origin": "customer",
+                "branch": "miami_brickell",
+            },
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    assert created is not None
+    ticket_app = FastAPI()
+    ticket_app.include_router(incident_router)
+    listed = TestClient(ticket_app).get(f"/api/incidents/{created['id']}")
+    assert listed.status_code == 200
+    assert listed.json()["status"] == "open"
+    assert listed.json()["origin"] == "customer"
+
+    monkeypatch.setattr("data.pipelines.rag.retrieve", _fail_retrieve)
+    result = run_support_agent(f"What is the status of ticket {created['id']}?")
+    assert created["status"] in result["answer"]
+    assert created["id"] in result["answer"]
+    assert "customer" in result["answer"]
+    assert "patient_experience" in result["answer"]
+    assert "I couldn't confirm" not in result["answer"]
+    assert _names(result["run_id"]) == ["receive_question", "lookup_ticket", "answer_from_ticket"]
+    trace = get_trace(result["run_id"])
+    assert trace is not None
+    assert trace[1]["output"]["tickets"][0]["status"] == "open"
+    assert trace[1]["output"]["tickets"][0]["source"] == "customer"
+
+
+def test_policy_question_uses_the_rag_and_not_the_ticket_tool(monkeypatch) -> None:
+    def fail_tickets(*_args, **_kwargs):
+        raise AssertionError("the ticket tool must not run")
+
+    monkeypatch.setattr("support_agent.tickets._read_tickets", fail_tickets)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    chunk = _fee_chunk()
+    monkeypatch.setattr("data.pipelines.rag.retrieve", lambda *_args, **_kwargs: [chunk])
+    result = run_support_agent(FEE_QUESTION)
+    assert FEE_FACT in result["answer"]
+    assert _names(result["run_id"]) == ["receive_question", "retrieve_context", "generate"]
+
+
+def test_missing_ticket_uses_the_honest_fallback(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("INCIDENTS_DB", str(tmp_path / "incidents.sqlite"))
+    monkeypatch.setattr("data.pipelines.rag.retrieve", _fail_retrieve)
+    result = run_support_agent("What is the status of ticket 482?")
+    assert result["answer"] == "I couldn't confirm that ticket's status right now"
+    assert result["error"] == ""
+    assert "open" not in result["answer"]
+    assert _names(result["run_id"]) == ["receive_question", "lookup_ticket", "ticket_unavailable"]
+
+
+def test_ticket_tool_timeout_uses_the_honest_fallback(monkeypatch) -> None:
+    import time
+
+    from support_agent import tickets
+
+    assert tickets.TICKET_TIMEOUT_SECONDS == 5
+
+    def too_slow(_query):
+        time.sleep(1)
+        return []
+
+    monkeypatch.setattr(tickets, "_read_tickets", too_slow)
+    monkeypatch.setattr(tickets, "TICKET_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr("data.pipelines.rag.retrieve", _fail_retrieve)
+    result = run_support_agent("What is the status of ticket 482?")
+    assert result["answer"] == tickets.TICKET_UNAVAILABLE
+    assert _names(result["run_id"]) == ["receive_question", "lookup_ticket", "ticket_unavailable"]
+
+
+def test_ticket_and_policy_question_uses_both_sources(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("INCIDENTS_DB", str(tmp_path / "incidents.sqlite"))
+    api_dir = str(ROOT / "services" / "api")
+    if api_dir not in sys.path:
+        sys.path.insert(0, api_dir)
+    from incident_store import connect, create_incident
+
+    connection = connect()
+    try:
+        created = create_incident(
+            connection,
+            {
+                "title": "Billing hold",
+                "description": "A claim is waiting on the payer.",
+                "category": "billing_error",
+                "status": "in_progress",
+                "origin": "internal",
+                "branch": "central",
+            },
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    assert created is not None
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    chunk = _fee_chunk()
+    monkeypatch.setattr("data.pipelines.rag.retrieve", lambda *_args, **_kwargs: [chunk])
+    result = run_support_agent(
+        f"What is the status of ticket {created['id']}, and are Medicare patients charged a no-show fee?"
+    )
+    assert created["status"] in result["answer"]
+    assert FEE_FACT in result["answer"]
+    assert _names(result["run_id"]) == [
+        "receive_question",
+        "lookup_ticket",
+        "retrieve_context",
+        "generate",
+    ]
+
+
+def test_stock_question_uses_the_inventory_tool_and_skips_the_rag(monkeypatch) -> None:
+    from support_agent import inventory
+
+    assert inventory.INVENTORY_TIMEOUT_SECONDS == 5
+    monkeypatch.delenv("INVENTORY_ACCESS_TOKEN", raising=False)
+    monkeypatch.setattr("data.pipelines.rag.retrieve", _fail_retrieve)
+    result = run_support_agent("Do we have stock of nitrile gloves?")
+    assert result["answer"] == inventory.INVENTORY_UNAVAILABLE
+    assert "55" not in result["answer"]
+    assert _names(result["run_id"]) == [
+        "receive_question",
+        "lookup_inventory",
+        "inventory_unavailable",
+    ]
+
+
+def test_ticket_and_inventory_tools_stay_separate() -> None:
+    ticket_source = (SERVICES / "support_agent" / "tickets.py").read_text(encoding="utf-8")
+    inventory_source = (SERVICES / "support_agent" / "inventory.py").read_text(encoding="utf-8")
+    assert "get_one" in ticket_source
+    assert "get_incidents" in ticket_source
+    for banned in ("create_incident", "update_incident_status", "post_incident", "patch_status"):
+        assert banned not in ticket_source
+    assert "load_product_rows" in inventory_source
+    assert "INVENTORY_ACCESS_TOKEN" in inventory_source
+    assert "create_product" not in inventory_source
+    assert "session.add" not in inventory_source
+    assert "lookup_inventory" not in ticket_source
+    assert "get_one" not in inventory_source 
