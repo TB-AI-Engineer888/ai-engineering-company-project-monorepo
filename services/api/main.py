@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlmodel import Session
 
 from incident_analyzer import AnalysisError, AnalysisResult, analyze_csv_bytes, metrics_to_csv
+from incident_routes import router as incident_router
 
 from database import get_engine, init_schema
 from deps import get_current_user
@@ -220,6 +221,9 @@ def last_results() -> dict[str, Any]:
             detail="No analysis is available yet. Upload a CSV to POST /api/incidents/analyze first.",
         )
     return _LAST_RESULT.to_dict()
+
+
+app.include_router(incident_router)
 
 
 @app.get("/", dependencies=[Depends(get_current_user)])

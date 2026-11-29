@@ -6,6 +6,7 @@ This module does not call `query()`.
 
 from __future__ import annotations
 
+import re
 import sys
 import uuid
 from contextvars import ContextVar
@@ -32,6 +33,10 @@ class SupportState(TypedDict, total=False):
     retrieval: list[dict]
     answer: str
     error: str
+    tickets: list[dict]
+    inventory: list[dict]
+    ticket_note: str
+    inventory_note: str
 
 
 STATE_KEYS = frozenset(SupportState.__annotations__)
@@ -100,10 +105,93 @@ def receive_question(state: SupportState) -> dict:
     return {"question": str(state.get("question") or "").strip(), "error": ""}
 
 
+_POLICY = re.compile(
+    r"\b(?:polic(?:y|ies)|procedures?|fees?|medicare|medicaid|appointments?|"
+    r"coverage|referrals?|insurers?)\b",
+    re.IGNORECASE,
+)
+
+
+def needs_policy(question: str) -> bool:
+    return _POLICY.search(question) is not None
+
+
 def route_after_receive(state: SupportState) -> str:
-    if not str(state.get("question") or "").strip():
+    from support_agent.inventory import needs_inventory
+    from support_agent.tickets import needs_ticket
+
+    question = str(state.get("question") or "").strip()
+    if not question:
         return "reject_empty_question"
+    if needs_ticket(question):
+        return "lookup_ticket"
+    if needs_inventory(question):
+        return "lookup_inventory"
     return "retrieve_context"
+
+
+def lookup_ticket(state: SupportState) -> dict:
+    from support_agent.tickets import TICKET_UNAVAILABLE, read_tickets, ticket_query_from_question
+
+    query = ticket_query_from_question(str(state.get("question") or ""))
+    try:
+        records = read_tickets(query)
+    except Exception:
+        return {"tickets": [], "ticket_note": TICKET_UNAVAILABLE}
+    if not records:
+        return {"tickets": [], "ticket_note": TICKET_UNAVAILABLE}
+    return {"tickets": records, "ticket_note": ""}
+
+
+def route_after_ticket(state: SupportState) -> str:
+    from support_agent.inventory import needs_inventory
+
+    question = str(state.get("question") or "")
+    if needs_inventory(question):
+        return "lookup_inventory"
+    if needs_policy(question):
+        return "retrieve_context"
+    if state.get("ticket_note") or not state.get("tickets"):
+        return "ticket_unavailable"
+    return "answer_from_ticket"
+
+
+def lookup_inventory(state: SupportState) -> dict:
+    from support_agent.inventory import INVENTORY_UNAVAILABLE, inventory_query_from_question, read_inventory
+
+    query = inventory_query_from_question(str(state.get("question") or ""))
+    try:
+        rows = read_inventory(query)
+    except Exception:
+        return {"inventory": [], "inventory_note": INVENTORY_UNAVAILABLE}
+    if not rows:
+        return {"inventory": [], "inventory_note": INVENTORY_UNAVAILABLE}
+    return {"inventory": rows, "inventory_note": ""}
+
+
+def route_after_inventory(state: SupportState) -> str:
+    question = str(state.get("question") or "")
+    if needs_policy(question):
+        return "retrieve_context"
+    if state.get("inventory_note") or not state.get("inventory"):
+        return "inventory_unavailable"
+    return "answer_from_inventory"
+
+
+def _live_prefix(state: SupportState) -> str:
+    from support_agent.inventory import inventory_sentence
+    from support_agent.tickets import tickets_sentence
+
+    parts: list[str] = []
+    if state.get("ticket_note"):
+        parts.append(str(state["ticket_note"]))
+    elif state.get("tickets"):
+        parts.append(tickets_sentence(list(state["tickets"])))
+    if state.get("inventory_note"):
+        parts.append(str(state["inventory_note"]))
+    elif state.get("inventory"):
+        parts.append(inventory_sentence(list(state["inventory"])))
+    return " ".join(part for part in parts if part)
 
 
 def retrieve_context(state: SupportState) -> dict:
@@ -124,11 +212,32 @@ def generate(state: SupportState) -> dict:
 
     context = list(state.get("retrieval") or [])
     answer = generate_answer(str(state.get("question") or ""), context)
+    prefix = _live_prefix(state)
+    if prefix:
+        answer = f"{prefix} {answer}"
     return {"answer": answer, "error": ""}
 
 
-def honest_no_context(_state: SupportState) -> dict:
-    return {"answer": HONEST_ANSWER, "error": ""}
+def honest_no_context(state: SupportState) -> dict:
+    prefix = _live_prefix(state)
+    answer = f"{prefix} {HONEST_ANSWER}" if prefix else HONEST_ANSWER
+    return {"answer": answer, "error": ""}
+
+
+def answer_from_ticket(state: SupportState) -> dict:
+    return {"answer": _live_prefix(state), "error": ""}
+
+
+def ticket_unavailable(state: SupportState) -> dict:
+    return {"answer": _live_prefix(state), "error": ""}
+
+
+def answer_from_inventory(state: SupportState) -> dict:
+    return {"answer": _live_prefix(state), "error": ""}
+
+
+def inventory_unavailable(state: SupportState) -> dict:
+    return {"answer": _live_prefix(state), "error": ""}
 
 
 def reject_empty_question(_state: SupportState) -> dict:
@@ -137,9 +246,15 @@ def reject_empty_question(_state: SupportState) -> dict:
 
 _NODES: tuple[tuple[str, object, set[str]], ...] = (
     ("receive_question", receive_question, {"question", "error"}),
+    ("lookup_ticket", lookup_ticket, {"tickets", "ticket_note"}),
+    ("lookup_inventory", lookup_inventory, {"inventory", "inventory_note"}),
     ("retrieve_context", retrieve_context, {"retrieval"}),
     ("generate", generate, {"answer", "error"}),
     ("honest_no_context", honest_no_context, {"answer", "error"}),
+    ("answer_from_ticket", answer_from_ticket, {"answer", "error"}),
+    ("ticket_unavailable", ticket_unavailable, {"answer", "error"}),
+    ("answer_from_inventory", answer_from_inventory, {"answer", "error"}),
+    ("inventory_unavailable", inventory_unavailable, {"answer", "error"}),
     ("reject_empty_question", reject_empty_question, {"answer", "error"}),
 )
 
@@ -155,7 +270,28 @@ def build_support_graph() -> StateGraph:
         route_after_receive,
         {
             "retrieve_context": "retrieve_context",
+            "lookup_ticket": "lookup_ticket",
+            "lookup_inventory": "lookup_inventory",
             "reject_empty_question": "reject_empty_question",
+        },
+    )
+    builder.add_conditional_edges(
+        "lookup_ticket",
+        route_after_ticket,
+        {
+            "lookup_inventory": "lookup_inventory",
+            "retrieve_context": "retrieve_context",
+            "ticket_unavailable": "ticket_unavailable",
+            "answer_from_ticket": "answer_from_ticket",
+        },
+    )
+    builder.add_conditional_edges(
+        "lookup_inventory",
+        route_after_inventory,
+        {
+            "retrieve_context": "retrieve_context",
+            "inventory_unavailable": "inventory_unavailable",
+            "answer_from_inventory": "answer_from_inventory",
         },
     )
     builder.add_conditional_edges(
@@ -168,6 +304,10 @@ def build_support_graph() -> StateGraph:
     )
     builder.add_edge("generate", END)
     builder.add_edge("honest_no_context", END)
+    builder.add_edge("answer_from_ticket", END)
+    builder.add_edge("ticket_unavailable", END)
+    builder.add_edge("answer_from_inventory", END)
+    builder.add_edge("inventory_unavailable", END)
     builder.add_edge("reject_empty_question", END)
     return builder
 
