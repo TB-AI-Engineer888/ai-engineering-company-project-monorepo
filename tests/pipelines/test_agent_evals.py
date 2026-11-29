@@ -15,9 +15,11 @@ from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICES = ROOT / "services"
-for _path in (str(ROOT), str(SERVICES)):
+for _path in (str(ROOT), str(SERVICES), str(ROOT / "tests" / "pipelines")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
+
+from mcp_harness import CompanyMcp
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import START, StateGraph
@@ -294,7 +296,12 @@ def test_ticket_question_reads_the_incident_api_and_skips_the_rag(tmp_path, monk
     assert listed.json()["origin"] == "customer"
 
     monkeypatch.setattr("data.pipelines.rag.retrieve", _fail_retrieve)
-    result = run_support_agent(f"What is the status of ticket {created['id']}?")
+    monkeypatch.setattr("support_agent.tickets._read_tickets", _fail_retrieve)
+    with CompanyMcp(tmp_path / "incidents.sqlite") as server:
+        monkeypatch.setenv("MCP_SERVER_URL", f"{server.base}/mcp")
+        monkeypatch.setenv("MCP_ACCESS_TOKEN", server.token("incidents:read"))
+        result = run_support_agent(f"What is the status of ticket {created['id']}?")
+        assert "tool=get_incident client=eval-user result=ok" in server.log_text()
     assert created["status"] in result["answer"]
     assert created["id"] in result["answer"]
     assert "customer" in result["answer"]
@@ -311,7 +318,7 @@ def test_policy_question_uses_the_rag_and_not_the_ticket_tool(monkeypatch) -> No
     def fail_tickets(*_args, **_kwargs):
         raise AssertionError("the ticket tool must not run")
 
-    monkeypatch.setattr("support_agent.tickets._read_tickets", fail_tickets)
+    monkeypatch.setattr("support_agent.mcp_client._read_tickets_via_mcp", fail_tickets)
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     chunk = _fee_chunk()
     monkeypatch.setattr("data.pipelines.rag.retrieve", lambda *_args, **_kwargs: [chunk])
@@ -323,7 +330,11 @@ def test_policy_question_uses_the_rag_and_not_the_ticket_tool(monkeypatch) -> No
 def test_missing_ticket_uses_the_honest_fallback(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("INCIDENTS_DB", str(tmp_path / "incidents.sqlite"))
     monkeypatch.setattr("data.pipelines.rag.retrieve", _fail_retrieve)
-    result = run_support_agent("What is the status of ticket 482?")
+    with CompanyMcp(tmp_path / "incidents.sqlite") as server:
+        monkeypatch.setenv("MCP_SERVER_URL", f"{server.base}/mcp")
+        monkeypatch.setenv("MCP_ACCESS_TOKEN", server.token("incidents:read"))
+        result = run_support_agent("What is the status of ticket 482?")
+        assert "tool=get_incident client=eval-user result=not_found" in server.log_text()
     assert result["answer"] == "I couldn't confirm that ticket's status right now"
     assert result["error"] == ""
     assert "open" not in result["answer"]
@@ -341,7 +352,7 @@ def test_ticket_tool_timeout_uses_the_honest_fallback(monkeypatch) -> None:
         time.sleep(1)
         return []
 
-    monkeypatch.setattr(tickets, "_read_tickets", too_slow)
+    monkeypatch.setattr("support_agent.mcp_client._read_tickets_via_mcp", too_slow)
     monkeypatch.setattr(tickets, "TICKET_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr("data.pipelines.rag.retrieve", _fail_retrieve)
     result = run_support_agent("What is the status of ticket 482?")
@@ -376,9 +387,12 @@ def test_ticket_and_policy_question_uses_both_sources(tmp_path, monkeypatch) -> 
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     chunk = _fee_chunk()
     monkeypatch.setattr("data.pipelines.rag.retrieve", lambda *_args, **_kwargs: [chunk])
-    result = run_support_agent(
-        f"What is the status of ticket {created['id']}, and are Medicare patients charged a no-show fee?"
-    )
+    with CompanyMcp(tmp_path / "incidents.sqlite") as server:
+        monkeypatch.setenv("MCP_SERVER_URL", f"{server.base}/mcp")
+        monkeypatch.setenv("MCP_ACCESS_TOKEN", server.token("incidents:read"))
+        result = run_support_agent(
+            f"What is the status of ticket {created['id']}, and are Medicare patients charged a no-show fee?"
+        )
     assert created["status"] in result["answer"]
     assert FEE_FACT in result["answer"]
     assert _names(result["run_id"]) == [
@@ -417,4 +431,12 @@ def test_ticket_and_inventory_tools_stay_separate() -> None:
     assert "create_product" not in inventory_source
     assert "session.add" not in inventory_source
     assert "lookup_inventory" not in ticket_source
-    assert "get_one" not in inventory_source 
+    assert "get_one" not in inventory_source
+
+
+def test_graph_reads_tickets_and_stock_through_mcp() -> None:
+    source = (SERVICES / "support_agent" / "graph.py").read_text(encoding="utf-8")
+    assert "read_tickets_via_mcp" in source
+    assert "read_inventory_via_mcp" in source
+    for banned in ("read_tickets(", "read_inventory(", "get_one", "get_incidents", "incident_routes", "load_product_rows"):
+        assert banned not in source 
