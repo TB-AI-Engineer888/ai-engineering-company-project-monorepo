@@ -131,11 +131,12 @@ def route_after_receive(state: SupportState) -> str:
 
 
 def lookup_ticket(state: SupportState) -> dict:
-    from support_agent.tickets import TICKET_UNAVAILABLE, read_tickets, ticket_query_from_question
+    from support_agent.mcp_client import read_tickets_via_mcp
+    from support_agent.tickets import TICKET_UNAVAILABLE, ticket_query_from_question
 
     query = ticket_query_from_question(str(state.get("question") or ""))
     try:
-        records = read_tickets(query)
+        records = read_tickets_via_mcp(query)
     except Exception:
         return {"tickets": [], "ticket_note": TICKET_UNAVAILABLE}
     if not records:
@@ -157,11 +158,12 @@ def route_after_ticket(state: SupportState) -> str:
 
 
 def lookup_inventory(state: SupportState) -> dict:
-    from support_agent.inventory import INVENTORY_UNAVAILABLE, inventory_query_from_question, read_inventory
+    from support_agent.inventory import INVENTORY_UNAVAILABLE, inventory_query_from_question
+    from support_agent.mcp_client import read_inventory_via_mcp
 
     query = inventory_query_from_question(str(state.get("question") or ""))
     try:
-        rows = read_inventory(query)
+        rows = read_inventory_via_mcp(query)
     except Exception:
         return {"inventory": [], "inventory_note": INVENTORY_UNAVAILABLE}
     if not rows:
