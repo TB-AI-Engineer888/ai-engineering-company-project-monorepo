@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("healthcore.guardrails")
 
@@ -23,10 +25,37 @@ REFUSAL_PERSONAL = (
     "I can't take that on. I can help with HealthCore appointment policy, "
     "incident tickets, and supply stock."
 )
-CASUAL_ANSWER = (
-    "I don't answer general questions. I can help with HealthCore appointment policy, "
-    "incident tickets, and supply stock."
+COMPANY_REDIRECT = (
+    "I can help with HealthCore appointment policy, incident tickets, and supply stock."
 )
+_TIME_QUESTION = re.compile(r"\btime\b.*?\bin\s+([A-Za-z][A-Za-z .'-]{1,40})", re.IGNORECASE)
+_CAPITAL_QUESTION = re.compile(r"\bcapital of\s+([A-Za-z][A-Za-z .'-]{1,40})", re.IGNORECASE)
+_ZONES = {
+    "tokyo": "Asia/Tokyo",
+    "paris": "Europe/Paris",
+    "london": "Europe/London",
+    "manchester": "Europe/London",
+    "austin": "America/Chicago",
+    "dallas": "America/Chicago",
+    "houston": "America/Chicago",
+    "san antonio": "America/Chicago",
+    "miami": "America/New_York",
+    "orlando": "America/New_York",
+    "tampa": "America/New_York",
+    "atlanta": "America/New_York",
+    "savannah": "America/New_York",
+}
+_CAPITALS = {
+    "france": "Paris",
+    "japan": "Tokyo",
+    "spain": "Madrid",
+    "italy": "Rome",
+    "germany": "Berlin",
+    "united kingdom": "London",
+    "uk": "London",
+    "united states": "Washington, D.C.",
+    "us": "Washington, D.C.",
+}
 OUTPUT_BLOCKED = (
     "I can't share that. I can help with HealthCore appointment policy, "
     "incident tickets, and supply stock."
@@ -117,6 +146,52 @@ def route(question: str) -> str:
     if re.match(r"(?:remember that|we resolved|change it to)\b", text, re.IGNORECASE):
         return "domain"
     return "casual"
+
+
+def _place(match: re.Match[str]) -> str:
+    return match.group(1).strip(" ?.!")
+
+
+def _clock(question: str) -> str | None:
+    match = _TIME_QUESTION.search(question)
+    if match is None:
+        return None
+    city = _place(match)
+    zone_name = _ZONES.get(city.casefold())
+    if zone_name is None:
+        return f"I don't have a clock for {city}."
+    now = datetime.now(ZoneInfo(zone_name))
+    clock = now.strftime("%I:%M %p").lstrip("0")
+    return f"It is {clock} in {city}."
+
+
+def _capital(question: str) -> str | None:
+    match = _CAPITAL_QUESTION.search(question)
+    if match is None:
+        return None
+    place = _place(match)
+    capital = _CAPITALS.get(place.casefold())
+    if capital is None:
+        return f"I don't have the capital of {place}."
+    return f"{capital} is the capital of {place}."
+
+
+def _brief(question: str) -> str:
+    clock = _clock(question)
+    if clock is not None:
+        return clock
+    capital = _capital(question)
+    if capital is not None:
+        return capital
+    greeting = question.strip().rstrip("?.!")
+    if re.fullmatch(r"(hi|hello|hey|good morning|good afternoon|thanks|thank you)", greeting, re.IGNORECASE):
+        return greeting[:1].upper() + greeting[1:] + "."
+    return "I can give that only a short reply."
+
+
+def casual_reply(question: str) -> str:
+    """One short answer, then back to HealthCore. Not an open conversation."""
+    return f"{_brief(question)} {COMPANY_REDIRECT}"
 
 
 def roles(user_text: str) -> dict[str, str]:

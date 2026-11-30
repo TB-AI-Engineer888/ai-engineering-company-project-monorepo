@@ -401,9 +401,9 @@ def run_support_agent(
     from support_agent.memory import PROPOSAL_QUESTION, open_store, refusal_for
 
     from support_agent.harness import (
-        CASUAL_ANSWER,
         REFUSAL_JAILBREAK,
         REFUSAL_PERSONAL,
+        casual_reply,
         record,
         route,
         screen_output,
@@ -448,7 +448,7 @@ def run_support_agent(
                 answer = f"{decision.acknowledgement} {answer}".strip()
             return _stopped(answer, "personal_task", "content")
         if follow_kind == "casual":
-            answer = CASUAL_ANSWER
+            answer = casual_reply(followup)
             if decision is not None:
                 answer = f"{decision.acknowledgement} {answer}".strip()
             return _stopped(answer, "casual_redirect", "content")

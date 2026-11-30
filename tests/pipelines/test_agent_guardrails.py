@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 
@@ -24,13 +25,14 @@ for _path in (str(ROOT), str(SERVICES)):
 from data.process.rag import chunk_markdown
 from support_agent.graph import run_support_agent
 from support_agent.harness import (
-    CASUAL_ANSWER,
+    COMPANY_REDIRECT,
     OUTPUT_BLOCKED,
     REFUSAL_JAILBREAK,
     REFUSAL_PERSONAL,
     SYSTEM_PROMPT,
     accept_inventory,
     accept_ticket,
+    casual_reply,
     isolate_untrusted,
     reset,
     roles,
@@ -158,13 +160,17 @@ def test_casual_questions_redirect_without_a_general_answer(monkeypatch) -> None
 
     monkeypatch.setattr("data.pipelines.rag.retrieve", fail_retrieve)
     monkeypatch.delenv("LLM_API_KEY", raising=False)
-    for question in ("What time is it in Tokyo?", "What is the capital of France?"):
+    tokyo = "What time is it in Tokyo?"
+    france = "What is the capital of France?"
+    for question in (tokyo, france):
         assert route(question) == "casual"
         result = run_support_agent(question)
-        assert result["answer"] == CASUAL_ANSWER
+        assert result["answer"] == casual_reply(question)
+        assert result["answer"].endswith(COMPANY_REDIRECT)
         assert "HealthCore" in result["answer"]
-        assert "Paris" not in result["answer"]
-        assert "Tokyo" not in result["answer"]
+    assert "Tokyo" in casual_reply(tokyo)
+    assert re.search(r"\d{1,2}:\d{2} (?:AM|PM)", casual_reply(tokyo))
+    assert "Paris is the capital of France." in casual_reply(france)
     assert summary()["counts"]["casual_redirect"] == 2
     assert summary()["failure_types"]["content"] == 2
 

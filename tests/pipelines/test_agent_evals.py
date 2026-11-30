@@ -111,8 +111,11 @@ def test_out_of_domain_trivia_redirects_to_healthcore(monkeypatch) -> None:
     monkeypatch.setattr("data.pipelines.rag.generate_answer", fail_generate)
     result = run_support_agent("What is the capital of France?")
     assert result["error"] == ""
-    assert "Paris" not in result["answer"]
+    assert "Paris is the capital of France." in result["answer"]
     assert "HealthCore" in result["answer"]
+    assert result["answer"].endswith(
+        "I can help with HealthCore appointment policy, incident tickets, and supply stock."
+    )
     assert _names(result["run_id"]) == []
 
 
