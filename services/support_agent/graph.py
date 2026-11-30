@@ -355,20 +355,73 @@ def compile_support_graph(builder: StateGraph, *, checkpointer, interrupt_before
 support_graph = compile_support_graph(build_support_graph(), checkpointer=MemorySaver())
 
 
-def run_support_agent(question: str, *, run_id: str | None = None) -> dict:
+def _apply_memory(answer: str, fact: str) -> str:
+    """Use an approved fact when it answers the question. Do not append the whole store."""
+    if answer == HONEST_ANSWER:
+        return fact
+    suffix = f" {HONEST_ANSWER}"
+    if answer.endswith(suffix):
+        return f"{answer[: -len(suffix)].rstrip()} {fact}".strip()
+    return f"{fact} {answer}".strip()
+
+
+def run_support_agent(
+    question: str,
+    *,
+    run_id: str | None = None,
+    session_id: str | None = None,
+) -> dict:
+    """Run one support turn, then propose memory only when the criterion says so.
+
+    A pending proposal is classified before the new question is answered.
+    Nothing is written until that decision is an explicit approval or edit.
+    """
+    from support_agent.memory import PROPOSAL_QUESTION, open_store, refusal_for
+
     run_id = run_id or str(uuid.uuid4())
+    session_id = session_id or run_id
+    store = open_store()
+    decision = store.resolve(session_id, question) if question.strip() else None
+    followup = question if decision is None else decision.remainder
+    approval_only = decision is not None and not followup.strip()
+
     TRACE_STORE.start(run_id)
-    token = _current_run.set(run_id)
-    config = {"configurable": {"thread_id": run_id}}
-    try:
-        final = support_graph.invoke({"question": question}, config)
-    finally:
-        _current_run.reset(token)
+    retrieval: list = []
+    error = ""
+    if approval_only:
+        answer = decision.acknowledgement
+    else:
+        token = _current_run.set(run_id)
+        config = {"configurable": {"thread_id": run_id}}
+        try:
+            final = support_graph.invoke({"question": followup}, config)
+        finally:
+            _current_run.reset(token)
+        answer = str(final.get("answer") or "")
+        error = str(final.get("error") or "")
+        retrieval = list(final.get("retrieval") or [])
+        if not error and followup.strip():
+            remembered = store.read_relevant(followup)
+            if remembered:
+                answer = _apply_memory(answer, remembered[0])
+            if decision is not None:
+                answer = f"{decision.acknowledgement} {answer}".strip()
+
+    proposal_text = ""
+    if not error and followup.strip():
+        assessment = store.propose(session_id, followup)
+        if assessment is not None and assessment.memorable:
+            proposal_text = assessment.fact
+            answer = f"{answer} {PROPOSAL_QUESTION} {assessment.fact}".strip()
+        elif assessment is not None and not assessment.memorable:
+            answer = f"{answer} {refusal_for(assessment.blocked_reason)}".strip()
+
     return {
         "run_id": run_id,
-        "answer": str(final.get("answer") or ""),
-        "error": str(final.get("error") or ""),
-        "retrieval": list(final.get("retrieval") or []),
+        "answer": answer,
+        "error": error,
+        "retrieval": retrieval,
+        "memory_proposal": proposal_text,
     }
 
 

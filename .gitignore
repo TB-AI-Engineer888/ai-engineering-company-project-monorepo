@@ -11,4 +11,7 @@ coverage/
 data/raw/*.json
 data/eval/*.json
 !data/eval/test-queries.json
+data/agent_memory/*.json
+data/agent_memory/*.jsonl
+data/agent_memory/*.tmp
 

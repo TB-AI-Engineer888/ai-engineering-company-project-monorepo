@@ -14,12 +14,13 @@ class AgentQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(default="", max_length=2000)
+    session_id: str = Field(default="", max_length=200)
 
 
 @agent_router.post("/query")
 def agent_query(body: AgentQuery) -> dict[str, str]:
     try:
-        result = run_support_agent(body.question)
+        result = run_support_agent(body.question, session_id=body.session_id or None)
     except Exception:
         raise HTTPException(
             status_code=503,
@@ -27,7 +28,11 @@ def agent_query(body: AgentQuery) -> dict[str, str]:
         ) from None
     if result["error"]:
         raise HTTPException(status_code=400, detail=result["error"])
-    return {"answer": result["answer"], "run_id": result["run_id"]}
+    return {
+        "answer": result["answer"],
+        "run_id": result["run_id"],
+        "memory_proposal": result.get("memory_proposal") or "",
+    }
 
 
 @agent_router.get("/traces/{run_id}")
