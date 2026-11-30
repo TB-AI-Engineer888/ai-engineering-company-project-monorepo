@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlmodel import Session
 
 from incident_analyzer import AnalysisError, AnalysisResult, analyze_csv_bytes, metrics_to_csv
+from incident_routes import router as incident_router
 
 from database import get_engine, init_schema
 from deps import get_current_user
@@ -70,6 +71,34 @@ def _load_reporting_router():
 reporting_router = _load_reporting_router()
 
 
+def _load_knowledge_router():
+    path = _SERVICES_DIR / "routers" / "knowledge.py"
+    spec = importlib.util.spec_from_file_location("healthcore_knowledge_router", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Unable to load services/routers/knowledge.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.knowledge_router
+
+
+knowledge_router = _load_knowledge_router()
+
+
+def _load_support_agent_router():
+    path = _SERVICES_DIR / "support_agent" / "router.py"
+    spec = importlib.util.spec_from_file_location("healthcore_support_agent_router", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Unable to load services/support_agent/router.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.agent_router
+
+
+support_agent_router = _load_support_agent_router()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if os.environ.get("DATABASE_URL", "").strip():
@@ -86,6 +115,8 @@ app.include_router(profiles_router)
 app.include_router(inventory_router)
 app.include_router(telemetry_router)
 app.include_router(reporting_router)
+app.include_router(knowledge_router)
+app.include_router(support_agent_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -190,6 +221,9 @@ def last_results() -> dict[str, Any]:
             detail="No analysis is available yet. Upload a CSV to POST /api/incidents/analyze first.",
         )
     return _LAST_RESULT.to_dict()
+
+
+app.include_router(incident_router)
 
 
 @app.get("/", dependencies=[Depends(get_current_user)])
