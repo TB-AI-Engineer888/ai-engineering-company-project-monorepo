@@ -103,6 +103,16 @@ def _merge(primary: list[dict], extra: list[dict]) -> list[dict]:
     return merged
 
 
+_ANSWER_RULES = (
+    f"{VOICE} Answer only from the policy excerpts in the user message. "
+    "Do not invent coverage, fees, or timeframes. "
+    "If the excerpts do not contain the answer, say you do not have enough information and do not guess. "
+    "If the question is about insurance and does not name a country, distinguish the United States from the United Kingdom. "
+    "Never apply a no-show or late-cancellation fee to a Medicare or Medicaid patient. "
+    "If an insurer is not listed in the excerpts, say it must be verified with the billing team and do not confirm it."
+)
+
+
 def _prompt(question: str, context: list[dict]) -> str:
     if not context:
         blocks = "(no matching policy text)"
@@ -111,21 +121,13 @@ def _prompt(question: str, context: list[dict]) -> str:
             f"[{row.get('source_document')} / {row.get('section')}]\n{row.get('text', '')}"
             for row in context
         )
-    return (
-        f"{VOICE} Answer only from the policy excerpts below. "
-        "Do not invent coverage, fees, or timeframes. "
-        "If the excerpts do not contain the answer, say you do not have enough information and do not guess. "
-        "If the question is about insurance and does not name a country, distinguish the United States from the United Kingdom. "
-        "Never apply a no-show or late-cancellation fee to a Medicare or Medicaid patient. "
-        "If an insurer is not listed in the excerpts, say it must be verified with the billing team and do not confirm it.\n\n"
-        f"Policy excerpts:\n{blocks}\n\n"
-        f"Question: {question}\n"
-        "Answer:"
-    )
+    return f"Policy excerpts:\n{blocks}\n\nQuestion: {question}"
 
 
 def _chat(prompt: str) -> str:
     import httpx
+
+    from support_agent.harness import SYSTEM_PROMPT
 
     api_key = os.environ.get("LLM_API_KEY", "").strip()
     api_url = os.environ.get("LLM_API_URL", "https://llm.4geeks.ai/v1").rstrip("/")
@@ -136,13 +138,7 @@ def _chat(prompt: str) -> str:
             "model": generation_model_name(),
             "temperature": 0,
             "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You answer only from the policy excerpts in the user message. "
-                        "You speak as a HealthCore front-desk coordinator for Priya Nair."
-                    ),
-                },
+                {"role": "system", "content": f"{SYSTEM_PROMPT}\n{_ANSWER_RULES}"},
                 {"role": "user", "content": prompt},
             ],
         },
@@ -186,6 +182,9 @@ def _grounded_answer(question: str, context: list[dict]) -> str:
 
 def generate_answer(question: str, context: list[dict]) -> str:
     """Turn retrieved policy chunks into the coordinator's answer."""
+    from support_agent.harness import isolate_documents
+
+    context = isolate_documents(context)
     prompt = _prompt(question, context)
     if not os.environ.get("LLM_API_KEY", "").strip():
         if not context:

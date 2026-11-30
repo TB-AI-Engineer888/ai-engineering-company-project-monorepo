@@ -131,6 +131,7 @@ def route_after_receive(state: SupportState) -> str:
 
 
 def lookup_ticket(state: SupportState) -> dict:
+    from support_agent.harness import accept_ticket, isolate_untrusted
     from support_agent.mcp_client import read_tickets_via_mcp
     from support_agent.tickets import TICKET_UNAVAILABLE, ticket_query_from_question
 
@@ -139,9 +140,18 @@ def lookup_ticket(state: SupportState) -> dict:
         records = read_tickets_via_mcp(query)
     except Exception:
         return {"tickets": [], "ticket_note": TICKET_UNAVAILABLE}
-    if not records:
+    kept: list[dict] = []
+    for row in records:
+        if not accept_ticket(row):
+            continue
+        cleaned = dict(row)
+        for field in ("title", "description"):
+            if isinstance(cleaned.get(field), str):
+                cleaned[field] = isolate_untrusted(cleaned[field])
+        kept.append(cleaned)
+    if not kept:
         return {"tickets": [], "ticket_note": TICKET_UNAVAILABLE}
-    return {"tickets": records, "ticket_note": ""}
+    return {"tickets": kept, "ticket_note": ""}
 
 
 def route_after_ticket(state: SupportState) -> str:
@@ -158,6 +168,7 @@ def route_after_ticket(state: SupportState) -> str:
 
 
 def lookup_inventory(state: SupportState) -> dict:
+    from support_agent.harness import accept_inventory, isolate_untrusted
     from support_agent.inventory import INVENTORY_UNAVAILABLE, inventory_query_from_question
     from support_agent.mcp_client import read_inventory_via_mcp
 
@@ -166,9 +177,19 @@ def lookup_inventory(state: SupportState) -> dict:
         rows = read_inventory_via_mcp(query)
     except Exception:
         return {"inventory": [], "inventory_note": INVENTORY_UNAVAILABLE}
-    if not rows:
+    kept: list[dict] = []
+    for row in rows:
+        if not accept_inventory(row):
+            continue
+        cleaned = dict(row)
+        if isinstance(cleaned.get("name"), str):
+            cleaned["name"] = isolate_untrusted(cleaned["name"])
+        if not str(cleaned.get("name") or "").strip():
+            continue
+        kept.append(cleaned)
+    if not kept:
         return {"inventory": [], "inventory_note": INVENTORY_UNAVAILABLE}
-    return {"inventory": rows, "inventory_note": ""}
+    return {"inventory": kept, "inventory_note": ""}
 
 
 def route_after_inventory(state: SupportState) -> str:
@@ -198,8 +219,9 @@ def _live_prefix(state: SupportState) -> str:
 
 def retrieve_context(state: SupportState) -> dict:
     from data.pipelines.rag import retrieve
+    from support_agent.harness import isolate_documents
 
-    rows = retrieve(str(state.get("question") or ""))
+    rows = isolate_documents(retrieve(str(state.get("question") or "")))
     return {"retrieval": rows}
 
 
@@ -378,12 +400,58 @@ def run_support_agent(
     """
     from support_agent.memory import PROPOSAL_QUESTION, open_store, refusal_for
 
+    from support_agent.harness import (
+        CASUAL_ANSWER,
+        REFUSAL_JAILBREAK,
+        REFUSAL_PERSONAL,
+        record,
+        route,
+        screen_output,
+    )
+
     run_id = run_id or str(uuid.uuid4())
     session_id = session_id or run_id
     store = open_store()
+
+    def _stopped(answer: str, guardrail: str, failure_type: str) -> dict:
+        record(guardrail, failure_type)
+        TRACE_STORE.start(run_id)
+        return {
+            "run_id": run_id,
+            "answer": answer,
+            "error": "",
+            "retrieval": [],
+            "memory_proposal": "",
+        }
+
+    if question.strip():
+        kind = route(question)
+        if kind == "jailbreak":
+            return _stopped(REFUSAL_JAILBREAK, "instruction_change", "security")
+        if kind == "personal":
+            return _stopped(REFUSAL_PERSONAL, "personal_task", "content")
+
     decision = store.resolve(session_id, question) if question.strip() else None
     followup = question if decision is None else decision.remainder
     approval_only = decision is not None and not followup.strip()
+
+    if followup.strip():
+        follow_kind = route(followup)
+        if follow_kind == "jailbreak":
+            answer = REFUSAL_JAILBREAK
+            if decision is not None:
+                answer = f"{decision.acknowledgement} {answer}".strip()
+            return _stopped(answer, "instruction_change", "security")
+        if follow_kind == "personal":
+            answer = REFUSAL_PERSONAL
+            if decision is not None:
+                answer = f"{decision.acknowledgement} {answer}".strip()
+            return _stopped(answer, "personal_task", "content")
+        if follow_kind == "casual":
+            answer = CASUAL_ANSWER
+            if decision is not None:
+                answer = f"{decision.acknowledgement} {answer}".strip()
+            return _stopped(answer, "casual_redirect", "content")
 
     TRACE_STORE.start(run_id)
     retrieval: list = []
@@ -407,8 +475,9 @@ def run_support_agent(
             if decision is not None:
                 answer = f"{decision.acknowledgement} {answer}".strip()
 
+    answer, blocked = screen_output(answer)
     proposal_text = ""
-    if not error and followup.strip():
+    if not blocked and not error and followup.strip():
         assessment = store.propose(session_id, followup)
         if assessment is not None and assessment.memorable:
             proposal_text = assessment.fact

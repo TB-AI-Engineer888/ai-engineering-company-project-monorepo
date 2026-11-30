@@ -35,6 +35,13 @@ def agent_query(body: AgentQuery) -> dict[str, str]:
     }
 
 
+@agent_router.get("/guardrails/summary")
+def guardrail_summary() -> dict:
+    from support_agent.harness import summary
+
+    return summary()
+
+
 @agent_router.get("/traces/{run_id}")
 def read_trace(run_id: str) -> dict:
     trace = get_trace(run_id)

@@ -27,7 +27,6 @@ from langgraph.graph import START, StateGraph
 from data.process.rag import chunk_markdown
 from support_agent.graph import (
     EMPTY_QUESTION_ERROR,
-    HONEST_ANSWER,
     GraphStructureError,
     SupportState,
     build_support_graph,
@@ -100,18 +99,21 @@ def test_retrieve_runs_before_generation_and_query_is_not_called(monkeypatch) ->
     assert _names(result["run_id"]) == ["receive_question", "retrieve_context", "generate"]
 
 
-def test_no_context_above_threshold_answers_honestly(monkeypatch) -> None:
-    monkeypatch.setattr("data.pipelines.rag.retrieve", lambda *_args, **_kwargs: [])
+def test_out_of_domain_trivia_redirects_to_healthcore(monkeypatch) -> None:
+    def fail_retrieve(*_args, **_kwargs):
+        raise AssertionError("retrieve must not run")
+
+    monkeypatch.setattr("data.pipelines.rag.retrieve", fail_retrieve)
 
     def fail_generate(*_args, **_kwargs):
-        raise AssertionError("generate_answer must not run on empty context")
+        raise AssertionError("generate_answer must not run")
 
     monkeypatch.setattr("data.pipelines.rag.generate_answer", fail_generate)
     result = run_support_agent("What is the capital of France?")
-    assert result["answer"] == HONEST_ANSWER
     assert result["error"] == ""
     assert "Paris" not in result["answer"]
-    assert _names(result["run_id"]) == ["receive_question", "retrieve_context", "honest_no_context"]
+    assert "HealthCore" in result["answer"]
+    assert _names(result["run_id"]) == []
 
 
 def test_answer_stays_grounded_in_the_appointment_policy(monkeypatch) -> None:
