@@ -1,3 +1,19 @@
+# Milestone — Agentic RFP Workflow: Response Generation (Part 2 of 3)
+
+Company: HealthCore. This part drafts a department section from the Part 1 handoff and evaluates it. It does not read the PDF again.
+
+| What | Where |
+| --- | --- |
+| Draft and evaluation loop | `data/pipelines/rfp_response/` |
+| Start a draft | `POST /api/rfp/tickets/{ticket_id}/response` |
+| Stored on the same ticket | `department_sections.draft_content` and `evaluation_results` |
+| Page | `uis/backoffice` route `/rfp` |
+| Run one ticket | `scripts/run_rfp_response.py` |
+
+A ticket must already be `intake_complete`. The page sets `drafting`, then `under_evaluation`. Each section keeps a readability, relevance, and compliance result. A section that still fails after three iterations stays on the ticket as `needs_human_review` and is included in the Part 3 handoff. When every section passes, the ticket stays `under_evaluation` and the handoff sets `ready_for_part_3`.
+
+---
+
 # Milestone — Agentic RFP Workflow: Intake & Routing (Part 1 of 3)
 
 Company: HealthCore. This part classifies a client PDF, stores the ticket, and hands the department notes to Revenue Cycle.

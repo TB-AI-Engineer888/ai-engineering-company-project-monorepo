@@ -181,6 +181,55 @@ def test_a_crash_stays_analyzing_without_document_text(tmp_path: Path, monkeypat
         database._engine = previous
 
 
+def test_response_drafts_after_the_pdf_is_deleted_and_a_discarded_ticket_is_rejected(tmp_path: Path) -> None:
+    previous = _use_sqlite(tmp_path)
+    headers = _auth()
+    created: list[str] = []
+    try:
+        accepted = client.post(
+            "/api/rfp/tickets",
+            files={"file": ("request.pdf", _pdf(FORMAL), "application/pdf")},
+            headers=headers,
+        )
+        assert accepted.status_code == 202
+        ticket_id = accepted.json()["ticket_id"]
+        created.append(ticket_id)
+        ready = client.get(f"/api/rfp/tickets/{ticket_id}", headers=headers).json()
+        assert ready["status"] == "intake_complete"
+        pdf_path = ROOT / "data" / "raw" / f"{ticket_id}.pdf"
+        assert pdf_path.is_file()
+        pdf_path.unlink()
+        assert not pdf_path.exists()
+
+        started = client.post(f"/api/rfp/tickets/{ticket_id}/response", headers=headers)
+        assert started.status_code == 202
+        assert started.json()["status"] == "drafting"
+        finished = client.get(f"/api/rfp/tickets/{ticket_id}", headers=headers).json()
+        assert finished["status"] == "under_evaluation"
+        assert finished["handoff"]["ready_for_part_3"] is True
+        assert finished["handoff"]["part_2"]["evaluation_outcome"] == "passed"
+        assert len(finished["sections"]) == 3
+        for section in finished["sections"]:
+            assert section["draft_content"]
+            assert section["evaluation"]["overall_pass"] is True
+            assert isinstance(section["evaluation"]["readability"]["score"], float)
+
+        rejected = client.post(
+            "/api/rfp/tickets",
+            files={"file": ("pitch.pdf", _pdf(VENDOR), "application/pdf")},
+            headers=headers,
+        )
+        assert rejected.status_code == 202
+        discarded_id = rejected.json()["ticket_id"]
+        created.append(discarded_id)
+        blocked = client.post(f"/api/rfp/tickets/{discarded_id}/response", headers=headers)
+        assert blocked.status_code == 409
+    finally:
+        database._engine = previous
+        for ticket_id in created:
+            (ROOT / "data" / "raw" / f"{ticket_id}.pdf").unlink(missing_ok=True)
+
+
 def test_non_pdf_is_rejected(tmp_path: Path) -> None:
     previous = _use_sqlite(tmp_path)
     headers = _auth()

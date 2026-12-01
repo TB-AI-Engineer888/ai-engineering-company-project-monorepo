@@ -74,6 +74,23 @@ Pipeline tests also run from the repository root paths above. From `services/api
 uv run pytest tests/test_rfp_intake.py ../../tests/pipelines/test_rfp_classifier.py ../../tests/pipelines/test_rfp_worker.py ../../tests/pipelines/test_rfp_persistence.py
 ```
 
+## RFP response
+
+`tests/pipelines/test_rfp_generator.py`, `tests/pipelines/test_rfp_evaluator.py`, `tests/test_rfp_intake.py`
+
+- A revenue draft quotes USD and does not invent a price when the request has no budget. A clinical draft keeps the stated population.
+- A generated compliance section can pass readability, relevance, and the briefing checks.
+- A US draft with no Business Associate Agreement fails rule `baa-us`.
+- A section that stays too short hits the iteration limit, keeps the last draft, and the ticket handoff is still ready for Part 3. The feedback names the 100-word readability threshold.
+- One failing department does not drop the other two.
+- After a valid PDF is deleted, `POST /api/rfp/tickets/{id}/response` still returns drafts and a passing evaluation. A discarded ticket is rejected with 409.
+
+From `services/api`:
+
+```bash
+uv run pytest tests/test_rfp_intake.py ../../tests/pipelines/test_rfp_generator.py ../../tests/pipelines/test_rfp_evaluator.py
+```
+
 ## Extra — users and profiles
 
 `tests/test_users.py` and `tests/test_profiles.py`

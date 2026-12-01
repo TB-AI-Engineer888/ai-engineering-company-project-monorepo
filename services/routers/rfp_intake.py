@@ -19,6 +19,7 @@ for _path in (str(_ROOT), str(_SERVICES)):
 from data.pipelines.rfp_intake.phi import redact_phi
 from data.pipelines.rfp_intake.repository import list_tickets, ticket_payload
 from data.pipelines.rfp_intake.runner import process_ticket
+from data.pipelines.rfp_response.runner import draft_ticket
 from database import get_db
 from deps import get_current_user
 from models import RfpTicket
@@ -70,6 +71,26 @@ async def create_rfp_ticket(
     session.commit()
     background.add_task(process_ticket, ticket_id)
     return {"ticket_id": ticket_id, "status": "analyzing"}
+
+
+@rfp_router.post("/tickets/{ticket_id}/response", status_code=202)
+def start_rfp_response(
+    ticket_id: str,
+    background: BackgroundTasks,
+    _user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> dict[str, str]:
+    ticket = session.get(RfpTicket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+    if ticket.status != "intake_complete" or not ticket.handoff_ready:
+        raise HTTPException(status_code=409, detail="Part 1 has not finished for this ticket.")
+    ticket.status = "drafting"
+    ticket.updated_at = datetime.now(timezone.utc)
+    session.add(ticket)
+    session.commit()
+    background.add_task(draft_ticket, ticket_id)
+    return {"ticket_id": ticket_id, "status": "drafting"}
 
 
 @rfp_router.get("/tickets")
