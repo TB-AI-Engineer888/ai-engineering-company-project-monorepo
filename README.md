@@ -1,3 +1,22 @@
+# Milestone — Agentic RFP Workflow: Approval & Completion (Part 3 of 3)
+
+Company: HealthCore. Each department owner approves that department’s section. The final proposal is stored only after revenue, clinical, and compliance have all approved.
+
+| What | Where |
+| --- | --- |
+| Approval graph | `data/pipelines/rfp_approval/` |
+| Checkpoint | `data/checkpoints/rfp_approval.sqlite` (`rfp-{ticket_id}:{department}`) |
+| Open approval | `POST /api/rfp/tickets/{ticket_id}/approval` |
+| Record one decision | `POST /api/rfp/tickets/{ticket_id}/approval/{department_id}` |
+| Final document | `rfp_final_documents` |
+| Page | `uis/backoffice` route `/rfp` |
+| Simulated run | `scripts/simulate_rfp_approval.py` |
+| One stored ticket | `scripts/run_rfp_approval.py` |
+
+A ticket must already be `under_evaluation` or `needs_human_review`. Opening approval sets `waiting_for_approval`. Approving one department does not resume the others. When all three are approved and no patient identifier remains, the ticket is `done` and the proposal text is on the ticket.
+
+---
+
 # Milestone — Agentic RFP Workflow: Response Generation (Part 2 of 3)
 
 Company: HealthCore. This part drafts a department section from the Part 1 handoff and evaluates it. It does not read the PDF again.

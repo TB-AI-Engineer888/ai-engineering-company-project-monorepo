@@ -107,3 +107,26 @@ class DepartmentSection(SQLModel, table=True):
     approval_status: Optional[str] = None
     approver: Optional[str] = None
     approved_at: Optional[datetime] = None
+
+
+class RfpFinalDocument(SQLModel, table=True):
+    __tablename__ = "rfp_final_documents"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    ticket_id: str = Field(foreign_key="rfp_tickets.ticket_id", index=True, unique=True)
+    currency: Optional[str] = None
+    body: str
+    sections_json: str
+    generated_at: datetime = Field(default_factory=_utc_now)
+
+
+class RfpNodeTrace(SQLModel, table=True):
+    __tablename__ = "rfp_node_traces"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    ticket_id: str = Field(foreign_key="rfp_tickets.ticket_id", index=True)
+    department_id: Optional[str] = Field(default=None, index=True)
+    agent: str
+    input_text: str
+    output_text: str
+    created_at: datetime = Field(default_factory=_utc_now)
