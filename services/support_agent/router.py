@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
 
 from support_agent.graph import get_trace, run_support_agent
@@ -40,6 +40,13 @@ def guardrail_summary() -> dict:
     from support_agent.harness import summary
 
     return summary()
+
+
+@agent_router.websocket("/chat/ws")
+async def chat_socket(websocket: WebSocket) -> None:
+    from support_agent.chat import handle_chat_socket
+
+    await handle_chat_socket(websocket)
 
 
 @agent_router.get("/traces/{run_id}")

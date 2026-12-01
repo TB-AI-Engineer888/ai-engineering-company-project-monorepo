@@ -14,7 +14,7 @@ const NAV = [
   { href: "/incidents", label: "Incident analyzer", icon: FileBarChart },
   { href: "/reporting", label: "Supply performance", icon: FileBarChart },
   { href: "/telemetry", label: "Telemetry", icon: Activity },
-  { href: "/knowledge", label: "Coordinator desk", icon: MessagesSquare },
+  { href: "/knowledge", label: "Compliance assistant", icon: MessagesSquare },
   { href: "/account/profile", label: "Account profile", icon: CircleUser },
 ];
 
@@ -28,7 +28,7 @@ function sectionTitle(pathname: string) {
   if (pathname.startsWith("/incidents")) return "Incident analyzer";
   if (pathname.startsWith("/reporting")) return "Supply performance";
   if (pathname.startsWith("/telemetry")) return "Telemetry";
-  if (pathname.startsWith("/knowledge")) return "Coordinator desk";
+  if (pathname.startsWith("/knowledge")) return "Compliance assistant";
   if (pathname.startsWith("/account")) return "Account";
   return "Operations overview";
 }
