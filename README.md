@@ -1,3 +1,20 @@
+# Milestone — Agentic RFP Workflow: Intake & Routing (Part 1 of 3)
+
+Company: HealthCore. This part classifies a client PDF, stores the ticket, and hands the department notes to Revenue Cycle.
+
+| What | Where |
+| --- | --- |
+| Intake graph | `data/pipelines/rfp_intake/` |
+| Ticket routes | `POST /api/rfp/tickets`, `GET /api/rfp/tickets`, `GET /api/rfp/tickets/{ticket_id}` |
+| Tables | `rfp_tickets`, `rfp_metadata`, `department_sections` in `services/models.py` |
+| Upload page | `uis/backoffice` route `/rfp` |
+| Reprocess one ticket | `scripts/reprocess_rfp_intake.py` |
+| Print a handoff without the API | `scripts/smoke_rfp_intake.py` |
+
+Upload a PDF in the backoffice. The response is the ticket id while status is `analyzing`. The page polls until the status is `intake_complete` or `discarded`. A completed ticket lists Tom Callahan, Dr. Marcus Reid, and Claire Whitfield with the aspects taken from the PDF. A document that is not a client RFP is `discarded` and does not stop other tickets.
+
+---
+
 # Milestone — Designing a Business Performance Data Pipeline (Part 1 of 3)
 
 Company: HealthCore. This part is the design only.
