@@ -110,6 +110,28 @@ From `services/api`:
 uv run pytest ../../tests/pipelines/test_rfp_approval.py
 ```
 
+## RFP notifications
+
+`tests/test_rfp_sse.py`, `uis/backoffice/tests/rfp-sse.test.ts`
+
+- A missing JWT is rejected and the body is not an event stream.
+- A classified RFP is one SSE frame: `text/event-stream`, `event: rfp_ticket_created`, and JSON `data` with `ticket_id`, `rfp_id`, `client_name`, `client_country`, `program_type`, `status` `analyzing`, and `created_at`. A vendor pitch emits nothing.
+- A ticket registered while the stream is down is replayed from `Last-Event-ID`. The earlier ticket is not sent again.
+- Two open streams each receive the same ticket.
+- The browser client uses `fetch`, waits 1s, 2s, then 4s after failed reads, and sends `Last-Event-ID` on the next connection. The same `ticket_id` is not inserted twice.
+
+From `services/api`:
+
+```bash
+uv run pytest ../../tests/test_rfp_sse.py
+```
+
+From `uis/backoffice`:
+
+```bash
+npx jest tests/rfp-sse.test.ts
+```
+
 ## Extra — users and profiles
 
 `tests/test_users.py` and `tests/test_profiles.py`
