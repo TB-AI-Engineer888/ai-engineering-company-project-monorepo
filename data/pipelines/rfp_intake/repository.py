@@ -164,8 +164,11 @@ def _public_ticket(ticket: RfpTicket, metadata: RfpMetadata | None, sections: li
             "contains_phi": metadata.contains_phi,
         }
     visible_sections = []
-    if ticket.status == "intake_complete":
+    if ticket.status in {"intake_complete", "drafting", "under_evaluation", "needs_human_review"}:
         for section in sections:
+            evaluation = _load(section.evaluation_results, {}) or {}
+            if not isinstance(evaluation, dict):
+                evaluation = {}
             visible_sections.append(
                 {
                     "department_id": section.department_id,
@@ -173,7 +176,10 @@ def _public_ticket(ticket: RfpTicket, metadata: RfpMetadata | None, sections: li
                     "contact_role": section.contact_role,
                     "key_aspects": _load(section.key_aspects, []),
                     "open_questions": _load(section.open_questions, []),
-                    "contains_phi": bool((_load(section.evaluation_results, {}) or {}).get("contains_phi")),
+                    "contains_phi": bool(evaluation.get("contains_phi")),
+                    "draft_content": section.draft_content,
+                    "evaluation": evaluation if "overall_pass" in evaluation else None,
+                    "needs_human_review": bool(evaluation.get("needs_human_review")),
                 }
             )
     return {

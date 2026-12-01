@@ -4,9 +4,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle, Upload } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiRequest } from "@/lib/http";
 import { cn } from "@/lib/utils";
+
+type Check = { pass: boolean; details?: string; score?: number | null; missing_aspects?: string[]; rule_ids?: string[]; violations?: string[] };
+
+type Evaluation = {
+  overall_pass: boolean;
+  feedback_for_generator: string;
+  readability: Check;
+  relevance: Check;
+  compliance: Check;
+  iteration?: number;
+};
 
 type Section = {
   department_id: string;
@@ -15,6 +27,9 @@ type Section = {
   key_aspects: string[];
   open_questions: string[];
   contains_phi: boolean;
+  draft_content?: string | null;
+  evaluation?: Evaluation | null;
+  needs_human_review?: boolean;
 };
 
 type Metadata = {
@@ -34,26 +49,47 @@ type Metadata = {
 type Ticket = {
   ticket_id: string;
   rfp_id: string | null;
-  status: "analyzing" | "discarded" | "intake_complete";
+  status: "analyzing" | "discarded" | "intake_complete" | "drafting" | "under_evaluation" | "needs_human_review";
   original_filename: string;
   error_message: string | null;
   handoff_ready: boolean;
-  handoff: { sales_summary?: string; ready_for_part_2?: boolean } | null;
+  handoff: {
+    sales_summary?: string;
+    ready_for_part_2?: boolean;
+    ready_for_part_3?: boolean;
+    part_2?: { evaluation_outcome?: string; needs_human_review?: string[] };
+  } | null;
   created_at: string;
   metadata: Metadata | null;
   sections: Section[];
 };
 
-const STATUS_LABEL: Record<Ticket["status"], string> = {
-  analyzing: "Analysing",
-  discarded: "Discarded",
-  intake_complete: "Intake complete",
-};
+function statusLabel(ticket: Ticket): string {
+  if (ticket.status === "under_evaluation" && ticket.handoff?.part_2?.evaluation_outcome === "passed") {
+    return "Evaluation passed";
+  }
+  return {
+    analyzing: "Analysing",
+    discarded: "Discarded",
+    intake_complete: "Intake complete",
+    drafting: "Drafting",
+    under_evaluation: "Evaluating",
+    needs_human_review: "Needs human review",
+  }[ticket.status];
+}
 
-function statusVariant(status: Ticket["status"]): "default" | "secondary" | "destructive" {
-  if (status === "discarded") return "destructive";
-  if (status === "analyzing") return "secondary";
+function statusVariant(ticket: Ticket): "default" | "secondary" | "destructive" {
+  if (ticket.status === "discarded" || ticket.status === "needs_human_review") return "destructive";
+  if (ticket.status === "analyzing" || ticket.status === "drafting" || ticket.status === "under_evaluation") {
+    if (ticket.handoff?.part_2?.evaluation_outcome === "passed") return "default";
+    return "secondary";
+  }
   return "default";
+}
+
+function inProgress(ticket: Ticket): boolean {
+  if (ticket.status === "analyzing" || ticket.status === "drafting") return true;
+  return ticket.status === "under_evaluation" && !ticket.handoff?.part_2;
 }
 
 export function RfpIntake() {
@@ -65,6 +101,7 @@ export function RfpIntake() {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [draftingId, setDraftingId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const payload = await apiRequest<{ tickets: Ticket[] }>("/api/rfp/tickets", {}, { session: true });
@@ -87,7 +124,7 @@ export function RfpIntake() {
   }, [refresh]);
 
   useEffect(() => {
-    if (!tickets.some((ticket) => ticket.status === "analyzing")) return;
+    if (!tickets.some(inProgress)) return;
     const timer = window.setInterval(() => {
       refresh().catch((caught: unknown) => {
         setError(caught instanceof Error ? caught.message : "Could not refresh tickets.");
@@ -120,6 +157,19 @@ export function RfpIntake() {
     }
   }
 
+  async function generate(ticketId: string) {
+    setError(null);
+    setDraftingId(ticketId);
+    try {
+      await apiRequest(`/api/rfp/tickets/${ticketId}/response`, { method: "POST" }, { session: true });
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The draft could not be started.");
+    } finally {
+      setDraftingId(null);
+    }
+  }
+
   const selected = tickets.find((ticket) => ticket.ticket_id === selectedId) ?? null;
 
   useEffect(() => {
@@ -132,7 +182,7 @@ export function RfpIntake() {
       <div>
         <h2 className="text-2xl font-semibold tracking-tight">RFP intake</h2>
         <p className="mt-2 max-w-2xl text-muted-foreground">
-          Upload a client PDF. Revenue Cycle can see who to ask in each department without reading the original file.
+          Upload a client PDF. When intake is complete, generate each department’s proposal section from that handoff. The PDF is not read again.
         </p>
       </div>
 
@@ -220,7 +270,7 @@ export function RfpIntake() {
                   <p className="line-clamp-2 text-left text-sm font-medium" title={ticket.original_filename}>
                     {ticket.original_filename}
                   </p>
-                  <Badge variant={statusVariant(ticket.status)}>{STATUS_LABEL[ticket.status]}</Badge>
+                  <Badge variant={statusVariant(ticket)}>{statusLabel(ticket)}</Badge>
                 </div>
                 <p className="mt-1 font-mono text-xs text-muted-foreground" title={ticket.ticket_id}>
                   {ticket.rfp_id ?? "Not an RFP"}
@@ -230,7 +280,7 @@ export function RfpIntake() {
           </div>
           {selected && (
             <div ref={detailRef}>
-              <TicketDetail ticket={selected} />
+              <TicketDetail ticket={selected} drafting={draftingId === selected.ticket_id} onGenerate={() => generate(selected.ticket_id)} />
             </div>
           )}
         </div>
@@ -239,7 +289,15 @@ export function RfpIntake() {
   );
 }
 
-function TicketDetail({ ticket }: { ticket: Ticket }) {
+function TicketDetail({
+  ticket,
+  drafting,
+  onGenerate,
+}: {
+  ticket: Ticket;
+  drafting: boolean;
+  onGenerate: () => void;
+}) {
   const meta = ticket.metadata;
   return (
     <div className="space-y-4">
@@ -247,11 +305,30 @@ function TicketDetail({ ticket }: { ticket: Ticket }) {
         <CardHeader>
           <CardTitle className="flex flex-wrap items-center gap-2">
             {meta?.client_name ?? ticket.original_filename}
-            <Badge variant={statusVariant(ticket.status)}>{STATUS_LABEL[ticket.status]}</Badge>
+            <Badge variant={statusVariant(ticket)}>{statusLabel(ticket)}</Badge>
           </CardTitle>
           <CardDescription>{meta?.classification_reason ?? "The PDF is in the intake queue."}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
+          {ticket.status === "intake_complete" && ticket.handoff_ready && (
+            <Button type="button" onClick={onGenerate} disabled={drafting}>
+              {drafting ? "Starting draft" : "Generate proposal draft"}
+            </Button>
+          )}
+          {(ticket.status === "drafting" || (ticket.status === "under_evaluation" && !ticket.handoff?.part_2)) && (
+            <p className="flex items-center gap-2 text-muted-foreground">
+              <LoaderCircle className="size-4 animate-spin" />
+              {ticket.status === "drafting" ? "Department sections are being drafted." : "The sections are being evaluated."}
+            </p>
+          )}
+          {ticket.status === "needs_human_review" && (
+            <Alert>
+              <AlertTitle>Provisional draft</AlertTitle>
+              <AlertDescription>
+                At least one section is still failing after the iteration limit. The last draft stays on the ticket for review.
+              </AlertDescription>
+            </Alert>
+          )}
           {ticket.status === "analyzing" && (
             <p className="flex items-center gap-2 text-muted-foreground">
               <LoaderCircle className="size-4 animate-spin" />
@@ -310,6 +387,14 @@ function TicketDetail({ ticket }: { ticket: Ticket }) {
             <CardDescription>{section.contact_role}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
+            {section.needs_human_review && <Badge variant="destructive">Provisional</Badge>}
+            {section.evaluation && (
+              <p>
+                {section.evaluation.overall_pass ? "Evaluation passed." : "Evaluation failed."}{" "}
+                {section.evaluation.feedback_for_generator}
+              </p>
+            )}
+            {section.draft_content && <p className="whitespace-pre-wrap leading-6">{section.draft_content}</p>}
             {section.key_aspects.map((aspect) => (
               <p key={aspect}>{aspect}</p>
             ))}
