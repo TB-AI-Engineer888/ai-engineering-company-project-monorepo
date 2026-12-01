@@ -215,6 +215,8 @@ def _public_ticket(
         "final_document": None
         if final_document is None
         else {
+            "ticket_id": final_document.ticket_id,
+            "sections": _load(final_document.sections_json, {}),
             "currency": final_document.currency,
             "body": final_document.body,
             "generated_at": final_document.generated_at.isoformat(),

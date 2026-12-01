@@ -98,7 +98,47 @@ def test_phi_approval_is_sent_back_by_claire_whitfield(tmp_path: Path) -> None:
     assert state["approved"] is False
     assert state["conflicts"][0]["trigger_id"] == "phi-detected"
     assert state["conflicts"][0]["arbiter"] == "Claire Whitfield"
-    assert "sample condition" not in " ".join(item["output"] for item in state["trace"])
+    assert "sample condition" not in state["draft"]
+    assert "sample condition" not in " ".join(item["input"] + item["output"] for item in state["trace"])
+    state = resume_branch("ticket-phi", "compliance", "approve", "", path)
+    assert state["approved"] is True
+
+
+def test_wrong_clause_sends_compliance_back_with_claire(tmp_path: Path) -> None:
+    path = tmp_path / "baa.sqlite"
+    bad = "This proposal is quoted in USD. This proposal includes a Data Processing Agreement referencing UK GDPR."
+    start_branch(_state("ticket-baa", "revenue", bad), path)
+    state = resume_branch("ticket-baa", "revenue", "approve", "", path)
+    assert state["approved"] is False
+    triggers = {item["trigger_id"] for item in state["conflicts"]}
+    departments = {item["department_id"] for item in state["conflicts"]}
+    assert triggers == {"baa-dpa-mismatch"}
+    assert "Claire Whitfield" in {item["arbiter"] for item in state["conflicts"]}
+    assert {"revenue", "compliance"} <= departments
+    assert "Business Associate Agreement" in state["draft"]
+    assert "Data Processing Agreement" not in state["draft"]
+
+
+def test_capacity_waits_for_compliance_then_tom_reduces_population(tmp_path: Path) -> None:
+    path = tmp_path / "capacity.sqlite"
+    early = _state("ticket-capacity", "revenue")
+    early["sections_snapshot"]["clinical"]["committed_capacity"] = 100
+    start_branch(early, path)
+    state = resume_branch("ticket-capacity", "revenue", "approve", "", path)
+    assert state["approved"] is True
+    assert state["metadata"]["covered_population"] == "800 employees"
+
+    path = tmp_path / "capacity-after.sqlite"
+    later = _state("ticket-capacity-2", "compliance")
+    later["sections_snapshot"]["clinical"]["committed_capacity"] = 100
+    later["sections_snapshot"]["compliance"]["approved"] = False
+    start_branch(later, path)
+    state = resume_branch("ticket-capacity-2", "compliance", "approve", "", path)
+    assert state["approved"] is True
+    capacity = [item for item in state["conflicts"] if item["trigger_id"] == "capacity-vs-population"]
+    assert {item["department_id"] for item in capacity} == {"revenue", "clinical"}
+    assert {item["arbiter"] for item in capacity} == {"Tom Callahan"}
+    assert state["metadata"]["covered_population"] == "100 employees"
 
 
 def test_approving_clinical_leaves_revenue_interrupted(tmp_path: Path) -> None:

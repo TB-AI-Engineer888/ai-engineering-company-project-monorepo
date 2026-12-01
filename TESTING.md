@@ -97,7 +97,9 @@ uv run pytest tests/test_rfp_intake.py ../../tests/pipelines/test_rfp_generator.
 
 - A department pauses at `interrupt`, then `resume` continues that branch.
 - `request_changes` stops at the iteration limit.
-- A section with a diagnosis is sent back by Claire Whitfield (`phi-detected`). The trace does not keep the diagnosis.
+- A section with a diagnosis is redacted and sent back by Claire Whitfield (`phi-detected`). The stored draft and the trace do not keep the diagnosis. A later approval of the redacted text can finish.
+- A US section that uses the UK agreement is corrected and sent back by Claire Whitfield (`baa-dpa-mismatch`), including Compliance.
+- Clinic capacity below the covered population waits until Compliance has approved, then Tom Callahan (`capacity-vs-population`) reduces the covered population and sends Revenue and Clinical back.
 - Approving clinical leaves revenue interrupted.
 - The final document is absent until every department is approved.
 - `scripts/simulate_rfp_approval.py` runs one sample from intake through the stored proposal text.

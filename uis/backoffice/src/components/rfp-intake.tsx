@@ -74,7 +74,13 @@ type Ticket = {
   created_at: string;
   metadata: Metadata | null;
   sections: Section[];
-  final_document?: { currency: string | null; body: string; generated_at: string } | null;
+  final_document?: {
+    ticket_id?: string;
+    currency: string | null;
+    body: string;
+    generated_at: string;
+    sections?: Record<string, { draft?: string; approver?: string; approved?: boolean }>;
+  } | null;
   traces?: { department_id: string | null; agent: string; input: string; output: string; timestamp: string }[];
 };
 
@@ -471,6 +477,9 @@ function TicketDetail({
             {section.needs_human_review && <Badge variant="destructive">Provisional</Badge>}
             {section.approval_status === "approved" && <Badge>Approved by {section.approver}</Badge>}
             {section.approval_status === "interrupted" && <Badge variant="secondary">Waiting for {section.contact_name}</Badge>}
+            {resolutionNote(ticket, section.department_id) && (
+              <p className="text-muted-foreground">{resolutionNote(ticket, section.department_id)}</p>
+            )}
             {section.approval_status === "iteration_limit" && <Badge variant="destructive">Iteration limit</Badge>}
             {ticket.status === "waiting_for_approval" && section.approval_status === "interrupted" && (
               <ApprovalActions
@@ -498,6 +507,14 @@ function TicketDetail({
       ))}
     </div>
   );
+}
+
+function resolutionNote(ticket: Ticket, departmentId: string) {
+  const traces = (ticket.traces || []).filter((item) => item.department_id === departmentId);
+  const latest = traces[traces.length - 1];
+  if (!latest) return "";
+  if (!/phi-detected|baa-dpa-mismatch|capacity-vs-population/.test(latest.output)) return "";
+  return latest.output;
 }
 
 function ApprovalActions({

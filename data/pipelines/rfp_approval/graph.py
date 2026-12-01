@@ -13,7 +13,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from data.pipelines.rfp_approval.conflicts import conflicts_for
+from data.pipelines.rfp_approval.conflicts import resolution_note, resolve_conflicts
 from data.pipelines.rfp_intake.phi import redact_phi
 
 DECISIONS = ("approve", "reject", "request_changes")
@@ -100,12 +100,20 @@ def _interrupt_node(state: ApprovalState) -> dict:
             "status": "invalid",
             "trace": [trace_event("approval_gate", answer, "rejected")],
         }
-    return {
+    updates = {
         "decision": decision,
         "note": str(answer.get("note") or ""),
         "status": "resumed",
         "trace": [trace_event("approval_gate", _visible(state), decision)],
     }
+    if isinstance(answer, dict):
+        if isinstance(answer.get("sections_snapshot"), dict):
+            updates["sections_snapshot"] = answer["sections_snapshot"]
+        if isinstance(answer.get("metadata"), dict):
+            updates["metadata"] = answer["metadata"]
+        if isinstance(answer.get("draft"), str):
+            updates["draft"] = answer["draft"]
+    return updates
 
 
 def _route_decision(state: ApprovalState) -> str:
@@ -121,27 +129,34 @@ def _arbitrate(state: ApprovalState) -> dict:
     current = dict(snapshot.get(state["department_id"]) or {})
     current["draft"] = state.get("draft") or ""
     snapshot[state["department_id"]] = current
-    found = conflicts_for(state["department_id"], state.get("metadata") or {}, snapshot)
-    if found:
-        note = " ".join(
-            f"{item['trigger_id']} is resolved by {item['arbiter']}: {item['resolution']}."
-            for item in found
-        )
+    metadata, snapshot, found = resolve_conflicts(
+        state.get("metadata") or {},
+        snapshot,
+        approving=state["department_id"],
+    )
+    draft = str((snapshot.get(state["department_id"]) or {}).get("draft") or state.get("draft") or "")
+    mine = [item for item in found if item["department_id"] == state["department_id"]]
+    if mine:
+        note = resolution_note(found, metadata)
         return {
             "approved": False,
             "conflicts": found,
             "decision": "request_changes",
             "note": note,
+            "draft": draft,
+            "metadata": metadata,
             "status": "arbitrated",
             "sections_snapshot": snapshot,
             "trace": [trace_event("arbitrate", [item["trigger_id"] for item in found], note)],
         }
     return {
         "approved": True,
-        "conflicts": [],
+        "conflicts": found,
+        "draft": draft,
+        "metadata": metadata,
         "status": "approved",
         "sections_snapshot": snapshot,
-        "trace": [trace_event("arbitrate", "no trigger", "approved")],
+        "trace": [trace_event("arbitrate", "no trigger" if not found else [item["trigger_id"] for item in found], "approved")],
     }
 
 
@@ -258,6 +273,9 @@ def resume_branch(
     decision: str,
     note: str = "",
     path: Path | None = None,
+    sections_snapshot: dict | None = None,
+    metadata: dict | None = None,
+    draft: str | None = None,
 ) -> dict:
     if decision not in DECISIONS:
         raise ValueError("Decision must be approve, reject, or request_changes.")
@@ -266,7 +284,29 @@ def resume_branch(
     snapshot = graph.get_state(config)
     if not snapshot.next:
         raise RuntimeError("This department is not waiting for approval.")
-    graph.invoke(Command(resume={"decision": decision, "note": note}), config)
+    payload: dict = {"decision": decision, "note": note}
+    if sections_snapshot is not None:
+        payload["sections_snapshot"] = sections_snapshot
+    if metadata is not None:
+        payload["metadata"] = metadata
+    if draft is not None:
+        payload["draft"] = draft
+    graph.invoke(Command(resume=payload), config)
+    return graph.get_state(config).values
+
+
+def return_to_interrupt(ticket_id: str, department_id: str, updates: dict, path: Path | None = None) -> dict:
+    """Send a department back to its interrupt after another branch changes the shared state."""
+    graph = get_graph(path)
+    config = config_for(ticket_id, department_id)
+    snapshot = graph.get_state(config)
+    if not snapshot.values:
+        raise RuntimeError("This department has no approval branch.")
+    if snapshot.next:
+        graph.update_state(config, updates)
+        return graph.get_state(config).values
+    graph.update_state(config, updates, as_node="mark_pause")
+    graph.invoke(None, config)
     return graph.get_state(config).values
 
 

@@ -8,8 +8,9 @@ from datetime import datetime, timezone
 
 from sqlmodel import select
 
+from data.pipelines.rfp_approval.conflicts import resolution_note
 from data.pipelines.rfp_approval.document import render_final_document
-from data.pipelines.rfp_approval.graph import branch_waiting, resume_branch, start_branch
+from data.pipelines.rfp_approval.graph import branch_waiting, resume_branch, return_to_interrupt, start_branch
 from data.pipelines.rfp_intake.departments import DEPARTMENT_IDS, DEPARTMENTS
 
 logger = logging.getLogger("rfp_approval")
@@ -38,7 +39,8 @@ def _snapshot(row, evaluation: dict) -> dict:
         "contains_phi": bool(evaluation.get("contains_phi")),
         "committed_capacity": evaluation.get("committed_capacity"),
         "key_aspects": aspects if isinstance(aspects, list) else [],
-        "approved": False,
+        "approved": row.approval_status == "approved",
+        "evaluation": evaluation,
     }
 
 
@@ -93,6 +95,87 @@ def _store_branch(session, row, state: dict, ticket_id: str) -> None:
     _replace_traces(session, ticket_id, row.department_id, list(state.get("trace") or []))
 
 
+def _meta(metadata) -> dict:
+    return {
+        "client_name": metadata.client_name if metadata is not None else None,
+        "client_country": metadata.client_country if metadata is not None else None,
+        "program_type": metadata.program_type if metadata is not None else None,
+        "covered_population": metadata.covered_population if metadata is not None else None,
+        "currency": metadata.currency if metadata is not None else None,
+        "contains_phi": bool(metadata.contains_phi) if metadata is not None else False,
+    }
+
+
+def _live(metadata, rows: list) -> tuple[dict, dict]:
+    meta = _meta(metadata)
+    snapshots = {}
+    for row in rows:
+        evaluation = _load(row.evaluation_results, {}) or {}
+        if not isinstance(evaluation, dict):
+            evaluation = {}
+        snapshots[row.department_id] = _snapshot(row, evaluation)
+    return meta, snapshots
+
+
+def _write_resolution(session, metadata_row, rows: list, metadata: dict, snapshot: dict) -> None:
+    if metadata_row is not None and metadata.get("covered_population") != metadata_row.covered_population:
+        metadata_row.covered_population = metadata.get("covered_population")
+        session.add(metadata_row)
+    by_id = {row.department_id: row for row in rows}
+    for department_id, section in snapshot.items():
+        row = by_id.get(department_id)
+        if row is None:
+            continue
+        if section.get("draft"):
+            row.draft_content = section["draft"]
+        evaluation = _load(row.evaluation_results, {}) or {}
+        if not isinstance(evaluation, dict):
+            evaluation = {}
+        evaluation["contains_phi"] = bool(section.get("contains_phi"))
+        incoming = section.get("evaluation")
+        if isinstance(incoming, dict) and isinstance(incoming.get("compliance"), dict):
+            evaluation["compliance"] = incoming["compliance"]
+        row.evaluation_results = json.dumps(evaluation, ensure_ascii=True)
+        session.add(row)
+
+
+def _send_back(session, rows: list, ticket_id: str, current: str, conflicts: list, snapshot: dict, metadata: dict) -> None:
+    targets: list[str] = []
+    for item in conflicts:
+        department_id = item["department_id"]
+        if department_id != current and department_id not in targets:
+            targets.append(department_id)
+    if not targets:
+        return
+    note = resolution_note(conflicts, metadata)
+    by_id = {row.department_id: row for row in rows}
+    for department_id in targets:
+        section = snapshot.get(department_id) or {}
+        return_to_interrupt(
+            ticket_id,
+            department_id,
+            {
+                "draft": section.get("draft") or "",
+                "metadata": metadata,
+                "sections_snapshot": snapshot,
+                "approved": False,
+                "note": note,
+                "conflicts": [item for item in conflicts if item["department_id"] == department_id],
+                "status": "interrupted",
+                "decision": "request_changes",
+            },
+        )
+        row = by_id.get(department_id)
+        if row is None:
+            continue
+        row.approval_status = "interrupted"
+        row.approver = None
+        row.approved_at = None
+        if section.get("draft"):
+            row.draft_content = section["draft"]
+        session.add(row)
+
+
 def _maybe_finish(session, ticket, metadata, rows: list) -> None:
     from models import RfpFinalDocument
 
@@ -106,14 +189,7 @@ def _maybe_finish(session, ticket, metadata, rows: list) -> None:
             evaluation = {}
         sections[row.department_id] = _snapshot(row, evaluation)
         sections[row.department_id]["approved"] = True
-    meta = {
-        "client_name": metadata.client_name if metadata is not None else None,
-        "client_country": metadata.client_country if metadata is not None else None,
-        "program_type": metadata.program_type if metadata is not None else None,
-        "covered_population": metadata.covered_population if metadata is not None else None,
-        "currency": metadata.currency if metadata is not None else None,
-        "contains_phi": bool(metadata.contains_phi) if metadata is not None else False,
-    }
+    meta = _meta(metadata)
     body = render_final_document(meta, sections)
     if body is None:
         ticket.status = "waiting_for_approval"
@@ -124,13 +200,33 @@ def _maybe_finish(session, ticket, metadata, rows: list) -> None:
             ticket_id=ticket.ticket_id,
             currency=meta["currency"],
             body=body,
-            sections_json=json.dumps(sections, ensure_ascii=True),
+            sections_json=json.dumps(
+                {
+                    department_id: {
+                        "draft": section.get("draft"),
+                        "approver": DEPARTMENTS[department_id]["contact_name"],
+                        "approved": True,
+                    }
+                    for department_id, section in sections.items()
+                },
+                ensure_ascii=True,
+            ),
             generated_at=_now(),
         )
     else:
         existing.body = body
         existing.currency = meta["currency"]
-        existing.sections_json = json.dumps(sections, ensure_ascii=True)
+        existing.sections_json = json.dumps(
+            {
+                department_id: {
+                    "draft": section.get("draft"),
+                    "approver": DEPARTMENTS[department_id]["contact_name"],
+                    "approved": True,
+                }
+                for department_id, section in sections.items()
+            },
+            ensure_ascii=True,
+        )
         existing.generated_at = _now()
     session.add(existing)
     ticket.status = "done"
@@ -220,8 +316,31 @@ def submit_decision(ticket_id: str, department_id: str, decision: str, note: str
         ).first()
         if row is None:
             raise RuntimeError("This department has no section.")
-        state = resume_branch(ticket_id, department_id, decision, note)
+        metadata = session.exec(select(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id)).first()
+        rows = list(session.exec(select(DepartmentSection).where(DepartmentSection.ticket_id == ticket_id)).all())
+        meta, snapshots = _live(metadata, rows)
+        state = resume_branch(
+            ticket_id,
+            department_id,
+            decision,
+            note,
+            sections_snapshot=snapshots,
+            metadata=meta,
+            draft=row.draft_content,
+        )
         _store_branch(session, row, state, ticket_id)
+        resolved_meta = state.get("metadata") or meta
+        resolved_snapshot = state.get("sections_snapshot") or snapshots
+        _write_resolution(session, metadata, rows, resolved_meta, resolved_snapshot)
+        _send_back(
+            session,
+            rows,
+            ticket_id,
+            department_id,
+            list(state.get("conflicts") or []),
+            resolved_snapshot,
+            resolved_meta,
+        )
         session.commit()
         session.refresh(row)
         metadata = session.exec(select(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id)).first()
