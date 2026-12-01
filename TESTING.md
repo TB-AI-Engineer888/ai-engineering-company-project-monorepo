@@ -91,6 +91,23 @@ From `services/api`:
 uv run pytest tests/test_rfp_intake.py ../../tests/pipelines/test_rfp_generator.py ../../tests/pipelines/test_rfp_evaluator.py
 ```
 
+## RFP approval
+
+`tests/pipelines/test_rfp_approval.py`
+
+- A department pauses at `interrupt`, then `resume` continues that branch.
+- `request_changes` stops at the iteration limit.
+- A section with a diagnosis is sent back by Claire Whitfield (`phi-detected`). The trace does not keep the diagnosis.
+- Approving clinical leaves revenue interrupted.
+- The final document is absent until every department is approved.
+- `scripts/simulate_rfp_approval.py` runs one sample from intake through the stored proposal text.
+
+From `services/api`:
+
+```bash
+uv run pytest ../../tests/pipelines/test_rfp_approval.py
+```
+
 ## Extra — users and profiles
 
 `tests/test_users.py` and `tests/test_profiles.py`

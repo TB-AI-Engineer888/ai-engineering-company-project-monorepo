@@ -11,5 +11,6 @@ coverage/
 data/raw/*.json
 data/raw/*.pdf
 data/raw/*.md
+data/checkpoints/
 data/eval/*.json
 

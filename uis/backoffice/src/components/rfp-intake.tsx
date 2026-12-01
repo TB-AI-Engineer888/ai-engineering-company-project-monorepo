@@ -5,6 +5,7 @@ import { LoaderCircle, Upload } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiRequest } from "@/lib/http";
 import { cn } from "@/lib/utils";
@@ -30,6 +31,9 @@ type Section = {
   draft_content?: string | null;
   evaluation?: Evaluation | null;
   needs_human_review?: boolean;
+  approval_status?: string | null;
+  approver?: string | null;
+  approved_at?: string | null;
 };
 
 type Metadata = {
@@ -49,7 +53,15 @@ type Metadata = {
 type Ticket = {
   ticket_id: string;
   rfp_id: string | null;
-  status: "analyzing" | "discarded" | "intake_complete" | "drafting" | "under_evaluation" | "needs_human_review";
+  status:
+    | "analyzing"
+    | "discarded"
+    | "intake_complete"
+    | "drafting"
+    | "under_evaluation"
+    | "needs_human_review"
+    | "waiting_for_approval"
+    | "done";
   original_filename: string;
   error_message: string | null;
   handoff_ready: boolean;
@@ -62,6 +74,8 @@ type Ticket = {
   created_at: string;
   metadata: Metadata | null;
   sections: Section[];
+  final_document?: { currency: string | null; body: string; generated_at: string } | null;
+  traces?: { department_id: string | null; agent: string; input: string; output: string; timestamp: string }[];
 };
 
 function statusLabel(ticket: Ticket): string {
@@ -75,11 +89,14 @@ function statusLabel(ticket: Ticket): string {
     drafting: "Drafting",
     under_evaluation: "Evaluating",
     needs_human_review: "Needs human review",
+    waiting_for_approval: "Waiting for approval",
+    done: "Done",
   }[ticket.status];
 }
 
 function statusVariant(ticket: Ticket): "default" | "secondary" | "destructive" {
   if (ticket.status === "discarded" || ticket.status === "needs_human_review") return "destructive";
+  if (ticket.status === "waiting_for_approval") return "secondary";
   if (ticket.status === "analyzing" || ticket.status === "drafting" || ticket.status === "under_evaluation") {
     if (ticket.handoff?.part_2?.evaluation_outcome === "passed") return "default";
     return "secondary";
@@ -102,6 +119,7 @@ export function RfpIntake() {
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [draftingId, setDraftingId] = useState<string | null>(null);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const payload = await apiRequest<{ tickets: Ticket[] }>("/api/rfp/tickets", {}, { session: true });
@@ -167,6 +185,36 @@ export function RfpIntake() {
       setError(caught instanceof Error ? caught.message : "The draft could not be started.");
     } finally {
       setDraftingId(null);
+    }
+  }
+
+  async function openApproval(ticketId: string) {
+    setError(null);
+    setDecidingId(ticketId);
+    try {
+      await apiRequest(`/api/rfp/tickets/${ticketId}/approval`, { method: "POST" }, { session: true });
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Approval could not start.");
+    } finally {
+      setDecidingId(null);
+    }
+  }
+
+  async function decide(ticketId: string, departmentId: string, decision: string, note: string) {
+    setError(null);
+    setDecidingId(`${ticketId}:${departmentId}`);
+    try {
+      await apiRequest(
+        `/api/rfp/tickets/${ticketId}/approval/${departmentId}`,
+        { method: "POST", body: JSON.stringify({ decision, note }) },
+        { session: true },
+      );
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The decision could not be saved.");
+    } finally {
+      setDecidingId(null);
     }
   }
 
@@ -280,7 +328,14 @@ export function RfpIntake() {
           </div>
           {selected && (
             <div ref={detailRef}>
-              <TicketDetail ticket={selected} drafting={draftingId === selected.ticket_id} onGenerate={() => generate(selected.ticket_id)} />
+              <TicketDetail
+                ticket={selected}
+                drafting={draftingId === selected.ticket_id}
+                deciding={decidingId !== null}
+                onGenerate={() => generate(selected.ticket_id)}
+                onOpenApproval={() => openApproval(selected.ticket_id)}
+                onDecide={(departmentId, decision, note) => decide(selected.ticket_id, departmentId, decision, note)}
+              />
             </div>
           )}
         </div>
@@ -292,11 +347,17 @@ export function RfpIntake() {
 function TicketDetail({
   ticket,
   drafting,
+  deciding,
   onGenerate,
+  onOpenApproval,
+  onDecide,
 }: {
   ticket: Ticket;
   drafting: boolean;
+  deciding: boolean;
   onGenerate: () => void;
+  onOpenApproval: () => void;
+  onDecide: (departmentId: string, decision: string, note: string) => void;
 }) {
   const meta = ticket.metadata;
   return (
@@ -313,6 +374,11 @@ function TicketDetail({
           {ticket.status === "intake_complete" && ticket.handoff_ready && (
             <Button type="button" onClick={onGenerate} disabled={drafting}>
               {drafting ? "Starting draft" : "Generate proposal draft"}
+            </Button>
+          )}
+          {(ticket.status === "under_evaluation" || ticket.status === "needs_human_review") && ticket.handoff?.part_2 && (
+            <Button type="button" onClick={onOpenApproval} disabled={deciding}>
+              {deciding ? "Opening approval" : "Send for department approval"}
             </Button>
           )}
           {(ticket.status === "drafting" || (ticket.status === "under_evaluation" && !ticket.handoff?.part_2)) && (
@@ -380,6 +446,21 @@ function TicketDetail({
         </Card>
       )}
 
+      {ticket.final_document && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Final proposal</CardTitle>
+            <CardDescription>
+              {ticket.final_document.currency ? `Quoted in ${ticket.final_document.currency}. ` : ""}
+              Stored {new Date(ticket.final_document.generated_at).toLocaleString()}.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <pre className="whitespace-pre-wrap font-sans text-sm leading-6">{ticket.final_document.body}</pre>
+          </CardContent>
+        </Card>
+      )}
+
       {ticket.sections.map((section) => (
         <Card key={section.department_id}>
           <CardHeader>
@@ -388,6 +469,15 @@ function TicketDetail({
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
             {section.needs_human_review && <Badge variant="destructive">Provisional</Badge>}
+            {section.approval_status === "approved" && <Badge>Approved by {section.approver}</Badge>}
+            {section.approval_status === "interrupted" && <Badge variant="secondary">Waiting for {section.contact_name}</Badge>}
+            {section.approval_status === "iteration_limit" && <Badge variant="destructive">Iteration limit</Badge>}
+            {ticket.status === "waiting_for_approval" && section.approval_status === "interrupted" && (
+              <ApprovalActions
+                disabled={deciding}
+                onDecide={(decision, note) => onDecide(section.department_id, decision, note)}
+              />
+            )}
             {section.evaluation && (
               <p>
                 {section.evaluation.overall_pass ? "Evaluation passed." : "Evaluation failed."}{" "}
@@ -406,6 +496,32 @@ function TicketDetail({
           </CardContent>
         </Card>
       ))}
+    </div>
+  );
+}
+
+function ApprovalActions({
+  disabled,
+  onDecide,
+}: {
+  disabled: boolean;
+  onDecide: (decision: string, note: string) => void;
+}) {
+  const [note, setNote] = useState("");
+  return (
+    <div className="space-y-2">
+      <Input value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note for this department" />
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" disabled={disabled} onClick={() => onDecide("approve", note)}>
+          Approve
+        </Button>
+        <Button type="button" variant="secondary" disabled={disabled} onClick={() => onDecide("request_changes", note)}>
+          Request changes
+        </Button>
+        <Button type="button" variant="destructive" disabled={disabled} onClick={() => onDecide("reject", note)}>
+          Reject
+        </Button>
+      </div>
     </div>
   );
 }

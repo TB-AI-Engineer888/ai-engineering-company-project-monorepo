@@ -14,7 +14,7 @@ if str(_SERVICES) not in sys.path:
 
 from sqlmodel import Session, select
 
-from models import DepartmentSection, RfpMetadata, RfpTicket
+from models import DepartmentSection, RfpFinalDocument, RfpMetadata, RfpNodeTrace, RfpTicket
 
 
 def _now() -> datetime:
@@ -125,7 +125,9 @@ def ticket_payload(session: Session, ticket_id: str) -> dict | None:
         return None
     metadata = session.exec(select(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id)).first()
     sections = session.exec(select(DepartmentSection).where(DepartmentSection.ticket_id == ticket_id)).all()
-    return _public_ticket(ticket, metadata, sections)
+    final_document = session.exec(select(RfpFinalDocument).where(RfpFinalDocument.ticket_id == ticket_id)).first()
+    traces = session.exec(select(RfpNodeTrace).where(RfpNodeTrace.ticket_id == ticket_id)).all()
+    return _public_ticket(ticket, metadata, sections, final_document, traces)
 
 
 def list_tickets(session: Session) -> list[dict]:
@@ -138,7 +140,13 @@ def list_tickets(session: Session) -> list[dict]:
     return payloads
 
 
-def _public_ticket(ticket: RfpTicket, metadata: RfpMetadata | None, sections: list[DepartmentSection]) -> dict:
+def _public_ticket(
+    ticket: RfpTicket,
+    metadata: RfpMetadata | None,
+    sections: list[DepartmentSection],
+    final_document: RfpFinalDocument | None = None,
+    traces: list[RfpNodeTrace] | None = None,
+) -> dict:
     meta = None
     if metadata is not None:
         meta = {
@@ -164,7 +172,14 @@ def _public_ticket(ticket: RfpTicket, metadata: RfpMetadata | None, sections: li
             "contains_phi": metadata.contains_phi,
         }
     visible_sections = []
-    if ticket.status in {"intake_complete", "drafting", "under_evaluation", "needs_human_review"}:
+    if ticket.status in {
+        "intake_complete",
+        "drafting",
+        "under_evaluation",
+        "needs_human_review",
+        "waiting_for_approval",
+        "done",
+    }:
         for section in sections:
             evaluation = _load(section.evaluation_results, {}) or {}
             if not isinstance(evaluation, dict):
@@ -180,6 +195,9 @@ def _public_ticket(ticket: RfpTicket, metadata: RfpMetadata | None, sections: li
                     "draft_content": section.draft_content,
                     "evaluation": evaluation if "overall_pass" in evaluation else None,
                     "needs_human_review": bool(evaluation.get("needs_human_review")),
+                    "approval_status": section.approval_status,
+                    "approver": section.approver,
+                    "approved_at": section.approved_at.isoformat() if section.approved_at else None,
                 }
             )
     return {
@@ -194,4 +212,21 @@ def _public_ticket(ticket: RfpTicket, metadata: RfpMetadata | None, sections: li
         "updated_at": ticket.updated_at.isoformat(),
         "metadata": meta,
         "sections": visible_sections,
+        "final_document": None
+        if final_document is None
+        else {
+            "currency": final_document.currency,
+            "body": final_document.body,
+            "generated_at": final_document.generated_at.isoformat(),
+        },
+        "traces": [
+            {
+                "department_id": item.department_id,
+                "agent": item.agent,
+                "input": item.input_text,
+                "output": item.output_text,
+                "timestamp": item.created_at.isoformat(),
+            }
+            for item in (traces or [])
+        ],
     }
