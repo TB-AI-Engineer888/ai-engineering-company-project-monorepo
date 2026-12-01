@@ -1,0 +1,335 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { LoaderCircle, Upload } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { apiRequest } from "@/lib/http";
+import { cn } from "@/lib/utils";
+
+type Section = {
+  department_id: string;
+  contact_name: string;
+  contact_role: string;
+  key_aspects: string[];
+  open_questions: string[];
+  contains_phi: boolean;
+};
+
+type Metadata = {
+  client_name: string | null;
+  client_country: string | null;
+  program_type: string | null;
+  covered_population: string | null;
+  deadline: string | null;
+  budget_range: string | null;
+  currency: string | null;
+  estimated_tokens: number;
+  processing_cost_band: string | null;
+  classification_reason: string | null;
+  contains_phi: boolean;
+};
+
+type Ticket = {
+  ticket_id: string;
+  rfp_id: string | null;
+  status: "analyzing" | "discarded" | "intake_complete";
+  original_filename: string;
+  error_message: string | null;
+  handoff_ready: boolean;
+  handoff: { sales_summary?: string; ready_for_part_2?: boolean } | null;
+  created_at: string;
+  metadata: Metadata | null;
+  sections: Section[];
+};
+
+const STATUS_LABEL: Record<Ticket["status"], string> = {
+  analyzing: "Analysing",
+  discarded: "Discarded",
+  intake_complete: "Intake complete",
+};
+
+function statusVariant(status: Ticket["status"]): "default" | "secondary" | "destructive" {
+  if (status === "discarded") return "destructive";
+  if (status === "analyzing") return "secondary";
+  return "default";
+}
+
+export function RfpIntake() {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+
+  const refresh = useCallback(async () => {
+    const payload = await apiRequest<{ tickets: Ticket[] }>("/api/rfp/tickets", {}, { session: true });
+    setTickets(payload.tickets);
+    setSelectedId((current) => current ?? payload.tickets[0]?.ticket_id ?? null);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    refresh()
+      .catch((caught: unknown) => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load tickets.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!tickets.some((ticket) => ticket.status === "analyzing")) return;
+    const timer = window.setInterval(() => {
+      refresh().catch((caught: unknown) => {
+        setError(caught instanceof Error ? caught.message : "Could not refresh tickets.");
+      });
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [tickets, refresh]);
+
+  async function upload(file: File) {
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+      setError("Upload a PDF.");
+      return;
+    }
+    setError(null);
+    setUploading(true);
+    try {
+      const body = new FormData();
+      body.append("file", file);
+      const created = await apiRequest<{ ticket_id: string; status: string }>(
+        "/api/rfp/tickets",
+        { method: "POST", body },
+        { session: true },
+      );
+      setSelectedId(created.ticket_id);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  const selected = tickets.find((ticket) => ticket.ticket_id === selectedId) ?? null;
+
+  useEffect(() => {
+    if (!selectedId || !detailRef.current) return;
+    detailRef.current.scrollIntoView({ block: "nearest" });
+  }, [selectedId]);
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-8">
+      <div>
+        <h2 className="text-2xl font-semibold tracking-tight">RFP intake</h2>
+        <p className="mt-2 max-w-2xl text-muted-foreground">
+          Upload a client PDF. Revenue Cycle can see who to ask in each department without reading the original file.
+        </p>
+      </div>
+
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => inputRef.current?.click()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            inputRef.current?.click();
+          }
+        }}
+        onDragOver={(event) => {
+          event.preventDefault();
+          if (!uploading) setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragOver(false);
+          const file = event.dataTransfer.files[0];
+          if (file) void upload(file);
+        }}
+        className={cn(
+          "flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed px-6 py-10 text-center",
+          dragOver ? "border-primary bg-accent" : "border-border bg-muted/40",
+          uploading && "pointer-events-none opacity-60",
+        )}
+      >
+        <Upload className="mb-3 size-8 text-muted-foreground" />
+        <p className="font-medium">Drop an RFP PDF here</p>
+        <p className="mt-1 text-sm text-muted-foreground">One ticket is created for each file.</p>
+        <input
+          ref={inputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          className="hidden"
+          disabled={uploading}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void upload(file);
+          }}
+        />
+      </div>
+
+      {uploading && (
+        <div className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+          <LoaderCircle className="size-4 animate-spin" />
+          Accepting the PDF…
+        </div>
+      )}
+
+      {error && (
+        <Alert variant="destructive">
+          <AlertTitle>RFP intake could not continue</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      {loading ? (
+        <p className="text-sm text-muted-foreground">Loading tickets…</p>
+      ) : tickets.length === 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>No RFPs yet</CardTitle>
+            <CardDescription>Upload a PDF to open the first ticket.</CardDescription>
+          </CardHeader>
+        </Card>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
+          <div className="space-y-2">
+            {tickets.map((ticket) => (
+              <button
+                key={ticket.ticket_id}
+                type="button"
+                onClick={() => setSelectedId(ticket.ticket_id)}
+                className={cn(
+                  "w-full rounded-xl border px-4 py-3 text-left",
+                  ticket.ticket_id === selectedId ? "border-primary bg-accent" : "border-border bg-card",
+                )}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="line-clamp-2 text-left text-sm font-medium" title={ticket.original_filename}>
+                    {ticket.original_filename}
+                  </p>
+                  <Badge variant={statusVariant(ticket.status)}>{STATUS_LABEL[ticket.status]}</Badge>
+                </div>
+                <p className="mt-1 font-mono text-xs text-muted-foreground" title={ticket.ticket_id}>
+                  {ticket.rfp_id ?? "Not an RFP"}
+                </p>
+              </button>
+            ))}
+          </div>
+          {selected && (
+            <div ref={detailRef}>
+              <TicketDetail ticket={selected} />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TicketDetail({ ticket }: { ticket: Ticket }) {
+  const meta = ticket.metadata;
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex flex-wrap items-center gap-2">
+            {meta?.client_name ?? ticket.original_filename}
+            <Badge variant={statusVariant(ticket.status)}>{STATUS_LABEL[ticket.status]}</Badge>
+          </CardTitle>
+          <CardDescription>{meta?.classification_reason ?? "The PDF is in the intake queue."}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          {ticket.status === "analyzing" && (
+            <p className="flex items-center gap-2 text-muted-foreground">
+              <LoaderCircle className="size-4 animate-spin" />
+              {ticket.error_message ?? "Conversion and department review are still running."}
+            </p>
+          )}
+          {meta && (
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <Fact label="Country" value={meta.client_country} />
+              <Fact label="Program" value={meta.program_type} />
+              <Fact label="Covered population" value={meta.covered_population ?? "Not stated"} />
+              <Fact label="Deadline" value={meta.deadline ?? "Not stated"} />
+              <Fact label="Budget" value={meta.budget_range ?? "Not stated"} />
+              <Fact label="Currency" value={meta.currency ?? "Not stated"} />
+              <Fact
+                label="Estimated processing cost"
+                value={
+                  meta.processing_cost_band
+                    ? `${meta.processing_cost_band} (about ${meta.estimated_tokens} tokens)`
+                    : null
+                }
+              />
+            </dl>
+          )}
+          {meta?.contains_phi && (
+            <Alert>
+              <AlertTitle>Compliance flag</AlertTitle>
+              <AlertDescription>
+                Patient identifiers were removed and flagged for Claire Whitfield. They are not shown here.
+              </AlertDescription>
+            </Alert>
+          )}
+        </CardContent>
+      </Card>
+
+      {ticket.handoff?.sales_summary && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Who to ask</CardTitle>
+            <CardDescription>
+              {ticket.handoff.ready_for_part_2
+                ? "Part 2 can start from this handoff. The PDF does not need to be parsed again."
+                : "Intake summary"}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <pre className="whitespace-pre-wrap font-sans text-sm leading-6">{ticket.handoff.sales_summary}</pre>
+          </CardContent>
+        </Card>
+      )}
+
+      {ticket.sections.map((section) => (
+        <Card key={section.department_id}>
+          <CardHeader>
+            <CardTitle>{section.contact_name}</CardTitle>
+            <CardDescription>{section.contact_role}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            {section.key_aspects.map((aspect) => (
+              <p key={aspect}>{aspect}</p>
+            ))}
+            {section.open_questions.map((question) => (
+              <p key={question} className="text-muted-foreground">
+                Open question: {question}
+              </p>
+            ))}
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+function Fact({ label, value }: { label: string; value: string | null }) {
+  return (
+    <div>
+      <dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dd className="mt-1">{value ?? "Not stated"}</dd>
+    </div>
+  );
+}

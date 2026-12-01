@@ -58,6 +58,22 @@ Included because the reported outage was token expiration, and a signed token ca
 
 Authentication module (`security.py`, `users.py`, `deps.py`): 100%.
 
+## RFP intake
+
+`tests/test_rfp_intake.py`, `tests/pipelines/test_rfp_classifier.py`, `tests/pipelines/test_rfp_worker.py`, `tests/pipelines/test_rfp_persistence.py`
+
+- A PDF upload returns 202 with status `analyzing`. The finished ticket is `intake_complete` and names the three department owners.
+- A vendor pitch is `discarded` and leaves an accepted ticket unchanged.
+- A patient name, diagnosis, and record number in the PDF are absent from the ticket JSON. The ticket is flagged for Compliance.
+- A crash leaves the ticket on `analyzing` with a fixed message and `handoff_ready` false.
+- A file that is not a PDF is rejected.
+
+Pipeline tests also run from the repository root paths above. From `services/api`:
+
+```bash
+uv run pytest tests/test_rfp_intake.py ../../tests/pipelines/test_rfp_classifier.py ../../tests/pipelines/test_rfp_worker.py ../../tests/pipelines/test_rfp_persistence.py
+```
+
 ## Extra — users and profiles
 
 `tests/test_users.py` and `tests/test_profiles.py`
