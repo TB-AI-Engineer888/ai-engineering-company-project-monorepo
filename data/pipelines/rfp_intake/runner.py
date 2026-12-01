@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
 
 from data.pipelines.rfp_intake.convert import pdf_to_markdown
@@ -13,6 +14,15 @@ from data.pipelines.rfp_intake.repository import mark_failed, open_session, repl
 
 logger = logging.getLogger("rfp_intake")
 _ROOT = Path(__file__).resolve().parents[3]
+
+
+def _publish_registered_rfp(ticket: object, metadata: dict) -> None:
+    services = str(_ROOT / "services")
+    if services not in sys.path:
+        sys.path.insert(0, services)
+    from rfp_events import publish_registered_rfp
+
+    publish_registered_rfp(ticket, metadata)
 
 
 def _pdf_path(relative: str) -> Path:
@@ -47,6 +57,10 @@ def process_ticket(ticket_id: str) -> None:
             },
         )
         session.commit()
+        if state["status"] == "intake_complete":
+            saved = session.get(RfpTicket, ticket_id)
+            if saved is not None and saved.rfp_id:
+                _publish_registered_rfp(saved, state["metadata"])
         logger.info("rfp intake %s -> %s", ticket_id, state["status"])
     except Exception as exc:
         session.rollback()

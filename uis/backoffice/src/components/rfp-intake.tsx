@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiRequest } from "@/lib/http";
+import { addNoticeOnce, addTicketOnce, watchRfpTickets, type RfpTicketNotice } from "@/lib/rfp-sse";
+import { getToken } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 type Check = { pass: boolean; details?: string; score?: number | null; missing_aspects?: string[]; rule_ids?: string[]; violations?: string[] };
@@ -126,6 +128,7 @@ export function RfpIntake() {
   const [dragOver, setDragOver] = useState(false);
   const [draftingId, setDraftingId] = useState<string | null>(null);
   const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [arrivals, setArrivals] = useState<RfpTicketNotice[]>([]);
 
   const refresh = useCallback(async () => {
     const payload = await apiRequest<{ tickets: Ticket[] }>("/api/rfp/tickets", {}, { session: true });
@@ -145,6 +148,29 @@ export function RfpIntake() {
     return () => {
       cancelled = true;
     };
+  }, [refresh]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void watchRfpTickets({
+      token: getToken,
+      signal: controller.signal,
+      onNotice: (notice) => {
+        setTickets((current) => {
+          const next = addTicketOnce(current, ticketFromNotice(notice));
+          if (!next.added) return current;
+          setArrivals((rows) => addNoticeOnce(rows, notice));
+          setSelectedId((currentId) => currentId ?? notice.ticket_id);
+          return next.tickets;
+        });
+      },
+      onGap: () => {
+        refresh().catch((caught: unknown) => {
+          setError(caught instanceof Error ? caught.message : "Could not recover missed tickets.");
+        });
+      },
+    });
+    return () => controller.abort();
   }, [refresh]);
 
   useEffect(() => {
@@ -298,6 +324,21 @@ export function RfpIntake() {
         </Alert>
       )}
 
+      {arrivals.length > 0 && (
+        <Alert className="border-primary bg-accent">
+          <AlertTitle>New RFP ticket</AlertTitle>
+          <AlertDescription>
+            <ul className="mt-1 space-y-1">
+              {arrivals.map((notice) => (
+                <li key={notice.ticket_id}>
+                  {notice.client_name ?? notice.rfp_id} · {notice.client_country} · {notice.program_type} · Analysing
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {loading ? (
         <p className="text-sm text-muted-foreground">Loading tickets…</p>
       ) : tickets.length === 0 ? (
@@ -324,7 +365,12 @@ export function RfpIntake() {
                   <p className="line-clamp-2 text-left text-sm font-medium" title={ticket.original_filename}>
                     {ticket.original_filename}
                   </p>
-                  <Badge variant={statusVariant(ticket)}>{statusLabel(ticket)}</Badge>
+                  <span className="flex shrink-0 items-center gap-1">
+                    {arrivals.some((notice) => notice.ticket_id === ticket.ticket_id) && (
+                      <Badge>New</Badge>
+                    )}
+                    <Badge variant={statusVariant(ticket)}>{statusLabel(ticket)}</Badge>
+                  </span>
                 </div>
                 <p className="mt-1 font-mono text-xs text-muted-foreground" title={ticket.ticket_id}>
                   {ticket.rfp_id ?? "Not an RFP"}
@@ -348,6 +394,35 @@ export function RfpIntake() {
       )}
     </div>
   );
+}
+
+function ticketFromNotice(notice: RfpTicketNotice): Ticket {
+  return {
+    ticket_id: notice.ticket_id,
+    rfp_id: notice.rfp_id,
+    status: "analyzing",
+    original_filename: notice.client_name ?? "RFP",
+    error_message: null,
+    handoff_ready: false,
+    handoff: null,
+    created_at: notice.created_at,
+    metadata: {
+      client_name: notice.client_name,
+      client_country: notice.client_country,
+      program_type: notice.program_type,
+      covered_population: null,
+      deadline: null,
+      budget_range: null,
+      currency: null,
+      estimated_tokens: 0,
+      processing_cost_band: null,
+      classification_reason: null,
+      contains_phi: false,
+    },
+    sections: [],
+    final_document: null,
+    traces: [],
+  };
 }
 
 function TicketDetail({

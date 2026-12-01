@@ -17,7 +17,7 @@ for _path in (str(_ROOT / "shared"), str(_SERVICES_DIR), str(_API_DIR)):
         sys.path.remove(_path)
     sys.path.insert(0, _path)
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlmodel import Session
@@ -119,16 +119,33 @@ app.add_middleware(
 logger = logging.getLogger("api.timing")
 
 
-@app.middleware("http")
-async def timing_middleware(request: Request, call_next):
-    start = time.perf_counter()
-    response = await call_next(request)
-    duration = (time.perf_counter() - start) * 1000
+class TimingMiddleware:
+    """Time each request without buffering a streaming body."""
 
-    logger.info(
-        f"{request.method} {request.url.path} → {response.status_code} | {duration:.1f}ms"
-    )
-    return response
+    def __init__(self, asgi_app):
+        self.asgi_app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.asgi_app(scope, receive, send)
+            return
+        start = time.perf_counter()
+        status_code = 500
+
+        async def send_timed(message):
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = message["status"]
+            await send(message)
+
+        try:
+            await self.asgi_app(scope, receive, send_timed)
+        finally:
+            duration = (time.perf_counter() - start) * 1000
+            logger.info(f"{scope['method']} {scope['path']} → {status_code} | {duration:.1f}ms")
+
+
+app.add_middleware(TimingMiddleware)
 
 _LAST_RESULT: AnalysisResult | None = None
 _LAST_CSV: str | None = None

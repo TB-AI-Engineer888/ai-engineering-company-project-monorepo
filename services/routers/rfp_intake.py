@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -25,6 +25,7 @@ from data.pipelines.rfp_response.runner import draft_ticket
 from database import get_db
 from deps import get_current_user
 from models import RfpTicket
+from rfp_events import open_ticket_stream
 
 class ApprovalDecision(BaseModel):
     decision: str
@@ -146,6 +147,14 @@ def get_rfp_tickets(
     session: Session = Depends(get_db),
 ) -> dict[str, list[dict]]:
     return {"tickets": list_tickets(session)}
+
+
+@rfp_router.get("/tickets/stream")
+async def stream_rfp_tickets(
+    request: Request,
+    _user: dict = Depends(get_current_user),
+):
+    return open_ticket_stream(request)
 
 
 @rfp_router.get("/tickets/{ticket_id}")
