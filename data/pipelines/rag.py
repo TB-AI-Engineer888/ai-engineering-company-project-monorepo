@@ -202,6 +202,88 @@ def generate_answer(question: str, context: list[dict]) -> str:
     return answer
 
 
+def stream_answer(question: str, context: list[dict]):
+    """Yield answer tokens as the model produces them.
+
+    Closing the HTTP stream when the caller cancels stops that generation.
+    The request/response path keeps using `generate_answer`.
+    """
+    import json
+
+    from support_agent.harness import SYSTEM_PROMPT, isolate_documents
+    from support_agent.stream_hook import current_hook, split_tokens
+
+    context = isolate_documents(context)
+    prompt = _prompt(question, context)
+    hook = current_hook()
+
+    def cancelled() -> bool:
+        return hook is not None and hook.stopped()
+
+    if not os.environ.get("LLM_API_KEY", "").strip():
+        if not context:
+            text = f"{VOICE} {INSUFFICIENT}"
+        else:
+            text = _grounded_answer(question, context)
+        for token in split_tokens(text):
+            if cancelled():
+                return
+            yield token
+        return
+
+    import httpx
+
+    api_key = os.environ.get("LLM_API_KEY", "").strip()
+    api_url = os.environ.get("LLM_API_URL", "https://llm.4geeks.ai/v1").rstrip("/")
+    try:
+        with httpx.Client(timeout=60) as client:
+            with client.stream(
+                "POST",
+                f"{api_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": generation_model_name(),
+                    "temperature": 0,
+                    "stream": True,
+                    "messages": [
+                        {"role": "system", "content": f"{SYSTEM_PROMPT}\n{_ANSWER_RULES}"},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+            ) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if cancelled():
+                        return
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[len("data:") :].strip()
+                    if data == "[DONE]":
+                        return
+                    try:
+                        payload = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = payload.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = (choices[0].get("delta") or {}).get("content")
+                    if delta:
+                        yield str(delta)
+    except Exception:
+        logger.exception("generation model stream failed")
+        if cancelled():
+            return
+        if not context:
+            text = f"{VOICE} {INSUFFICIENT}"
+        else:
+            text = _grounded_answer(question, context)
+        for token in split_tokens(text):
+            if cancelled():
+                return
+            yield token
+
+
 def query(question: str) -> str:
     """Retrieve, then generate. This is the only call the API makes."""
     context = retrieve(question)

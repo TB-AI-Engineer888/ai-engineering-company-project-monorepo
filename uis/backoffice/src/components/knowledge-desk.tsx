@@ -1,146 +1,206 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import {
+  CHAT_SESSION_KEY,
+  applyChatEvent,
+  chatSocketUrl,
+  watchChat,
+  type ChatMessage,
+  type ChatState,
+} from "@/lib/chat-ws";
+import { getToken } from "@/lib/session";
 
 const EXAMPLES = [
-  "Is there a charge for cancelling 12 hours in advance?",
-  "What do I need to bring to my first appointment?",
-  "Which insurers do we accept?",
+  "Which regime applies to a UK clinic reminder, HIPAA or UK GDPR?",
+  "When does a no-show fee differ between the United States and the United Kingdom?",
+  "What may staff ask the compliance assistant about appointment policy?",
 ];
 
+function rememberSession(): string {
+  const saved = window.sessionStorage.getItem(CHAT_SESSION_KEY);
+  if (saved) return saved;
+  const created = `chat_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
+  window.sessionStorage.setItem(CHAT_SESSION_KEY, created);
+  return created;
+}
+
 export function KnowledgeDesk() {
-  const [question, setQuestion] = useState(EXAMPLES[0]);
-  const [answer, setAnswer] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [sessionId, setSessionId] = useState("");
+  const stateRef = useRef<ChatState>({ messages: [], lastSequence: 0 });
+  const socketRef = useRef<WebSocket | null>(null);
+
+  const streaming = messages.some((row) => row.status === "streaming");
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("healthcore-theme");
-    const next = saved === "dark" ? "dark" : "light";
-    document.documentElement.classList.toggle("dark", next === "dark");
-    setTheme(next);
-  }, []);
-
-  function toggleTheme() {
-    const next = theme === "dark" ? "light" : "dark";
-    document.documentElement.classList.toggle("dark", next === "dark");
-    window.localStorage.setItem("healthcore-theme", next);
-    setTheme(next);
-  }
-
-  async function ask(event: React.FormEvent) {
-    event.preventDefault();
-    const trimmed = question.trim();
-    if (!trimmed) {
-      setAnswer(null);
-      setError("Type a question first.");
+    const token = getToken();
+    if (!token) {
+      setError("Sign in before opening the compliance assistant.");
       return;
     }
-    setLoading(true);
-    setError(null);
-    setAnswer(null);
-    try {
-      const response = await fetch("/knowledge/query", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: trimmed }),
-      });
-      const payload = (await response.json()) as { answer?: string; detail?: string };
-      if (!response.ok || !payload.answer) {
-        setError(payload.detail || `The desk assistant could not answer (${response.status}).`);
-        return;
-      }
-      setAnswer(payload.answer);
-    } catch {
-      setError("The desk assistant could not be reached. The answer box stays empty until a reply arrives.");
-    } finally {
-      setLoading(false);
+    const id = rememberSession();
+    setSessionId(id);
+    const origin = process.env.NEXT_PUBLIC_API_ORIGIN || "http://127.0.0.1:43180";
+    const url = chatSocketUrl(origin, token, id);
+    const controller = new AbortController();
+    setConnected(true);
+    void watchChat({
+      url,
+      signal: controller.signal,
+      socketFactory: (nextUrl) => {
+        const socket = new WebSocket(nextUrl);
+        socketRef.current = socket;
+        socket.onopen = () => setConnected(true);
+        socket.onclose = () => setConnected(false);
+        return socket;
+      },
+      onEvent: (event) => {
+        const next = applyChatEvent(stateRef.current, event);
+        stateRef.current = next;
+        setMessages(next.messages);
+        setError(null);
+      },
+    }).catch(() => {
+      setError("The compliance assistant connection failed.");
+    });
+    return () => {
+      controller.abort();
+      socketRef.current?.close();
+    };
+  }, []);
+
+  function send(text: string) {
+    const socket = socketRef.current;
+    const trimmed = text.trim();
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setError("The assistant is reconnecting. Try again in a moment.");
+      return;
     }
+    if (streaming) {
+      socket.send(
+        JSON.stringify({
+          event: "interrupt_requested",
+          data: { session_id: sessionId, new_input: trimmed },
+        }),
+      );
+    } else {
+      socket.send(
+        JSON.stringify({
+          event: "user_message",
+          data: { session_id: sessionId, text: trimmed },
+        }),
+      );
+    }
+    setQuestion("");
+  }
+
+  function stop() {
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        event: "interrupt_requested",
+        data: { session_id: sessionId, new_input: "" },
+      }),
+    );
   }
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Coordinator desk</h2>
-          <p className="mt-2 text-muted-foreground">
-            Ask a front-desk question. The reply comes from HealthCore policy documents, in the voice of Priya Nair&apos;s coordinators.
-          </p>
-        </div>
-        <Button type="button" variant="outline" onClick={toggleTheme}>
-          {theme === "dark" ? "Light mode" : "Dark mode"}
-        </Button>
+      <div>
+        <h2 className="text-2xl font-semibold tracking-tight">Compliance assistant</h2>
+        <p className="mt-2 text-muted-foreground">
+          Staff questions about HIPAA and UK GDPR stream here as they are written. Send another question to stop the reply and start a new one.
+        </p>
       </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Question</CardTitle>
-          <CardDescription>Coverage, cancellations, referrals, and new-patient steps.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form className="flex flex-col gap-4" onSubmit={(event) => void ask(event)}>
-            <div className="grid gap-1.5">
-              <Label htmlFor="desk-question">What should the coordinator say?</Label>
-              <textarea
-                id="desk-question"
-                value={question}
-                onChange={(event) => setQuestion(event.target.value)}
-                rows={4}
-                className="w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-              />
-            </div>
-            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-              {EXAMPLES.map((example) => (
-                <Button
-                  key={example}
-                  type="button"
-                  variant="outline"
-                  onClick={() => setQuestion(example)}
-                >
-                  {example}
-                </Button>
-              ))}
-            </div>
-            <Button type="submit" disabled={loading}>
-              {loading ? "Checking the policy documents..." : "Ask the desk"}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
 
       {error ? (
         <Alert variant="destructive">
-          <AlertTitle>The assistant did not answer</AlertTitle>
+          <AlertTitle>The assistant is not connected</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
 
       <Card>
         <CardHeader>
-          <CardTitle>Answer</CardTitle>
+          <CardTitle>Conversation</CardTitle>
           <CardDescription>
-            {loading
-              ? "Looking through the indexed policies."
-              : answer
-                ? "Generated from the retrieved policy excerpts."
-                : "No answer yet."}
+            {connected ? "Connected" : "Reconnecting"} · session {sessionId || "pending"}
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          {loading ? (
-            <p className="text-sm text-muted-foreground">Checking the policy documents...</p>
-          ) : answer ? (
-            <p className="whitespace-pre-wrap text-sm leading-6">{answer}</p>
+        <CardContent className="flex flex-col gap-3">
+          {messages.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No messages yet. Ask a compliance question to start.</p>
           ) : (
-            <p className="text-sm text-muted-foreground">
-              The answer appears here after a successful reply. A failed request stays in the alert above and does not look like an answer.
-            </p>
+            messages.map((message) => (
+              <div
+                key={message.message_id}
+                className={
+                  message.role === "user"
+                    ? "rounded-lg border border-border bg-muted/40 px-3 py-2"
+                    : "rounded-lg border border-border px-3 py-2"
+                }
+              >
+                <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>{message.role === "user" ? "Staff" : "Compliance assistant"}</span>
+                  {message.status === "interrupted" ? <span>Interrupted</span> : null}
+                  {message.status === "streaming" ? <span>Writing</span> : null}
+                </div>
+                <p className="whitespace-pre-wrap text-sm leading-6">{message.text || (message.status === "streaming" ? "…" : "")}</p>
+              </div>
+            ))
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Ask</CardTitle>
+          <CardDescription>The reply appears token by token. Stop leaves the partial reply on screen.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!question.trim()) return;
+              send(question);
+            }}
+          >
+            <div className="grid gap-1.5">
+              <Label htmlFor="desk-question">Question for the compliance assistant</Label>
+              <textarea
+                id="desk-question"
+                value={question}
+                onChange={(event) => setQuestion(event.target.value)}
+                rows={3}
+                className="w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+              />
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+              {EXAMPLES.map((example) => (
+                <Button key={example} type="button" variant="outline" onClick={() => setQuestion(example)}>
+                  {example}
+                </Button>
+              ))}
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Button type="submit" disabled={!question.trim()}>
+                {streaming ? "Send and stop the current reply" : "Send"}
+              </Button>
+              <Button type="button" variant="outline" disabled={!streaming} onClick={stop}>
+                Stop reply
+              </Button>
+            </div>
+          </form>
         </CardContent>
       </Card>
     </div>

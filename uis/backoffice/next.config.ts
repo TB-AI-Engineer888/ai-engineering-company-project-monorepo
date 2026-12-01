@@ -40,7 +40,14 @@ const nextConfig: NextConfig = {
         source: "/knowledge/:path*",
         destination: `${apiOrigin}/knowledge/:path*`,
       },
+      {
+        source: "/agent/:path*",
+        destination: `${apiOrigin}/agent/:path*`,
+      },
     ];
+  },
+  env: {
+    NEXT_PUBLIC_API_ORIGIN: apiOrigin,
   },
 };
 

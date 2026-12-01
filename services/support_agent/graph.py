@@ -232,14 +232,49 @@ def route_after_retrieve(state: SupportState) -> str:
 
 
 def generate(state: SupportState) -> dict:
-    from data.pipelines.rag import generate_answer
+    from data.pipelines.rag import generate_answer, stream_answer
+    from support_agent.stream_hook import current_hook
 
     context = list(state.get("retrieval") or [])
-    answer = generate_answer(str(state.get("question") or ""), context)
+    question = str(state.get("question") or "")
+    hook = current_hook()
+    if hook is None:
+        answer = generate_answer(question, context)
+        prefix = _live_prefix(state)
+        if prefix:
+            answer = f"{prefix} {answer}"
+        return {"answer": answer, "error": ""}
+
+    parts: list[str] = []
     prefix = _live_prefix(state)
-    if prefix:
-        answer = f"{prefix} {answer}"
-    return {"answer": answer, "error": ""}
+
+    def tokens():
+        if prefix:
+            yield prefix + " "
+        yield from stream_answer(question, context)
+
+    try:
+        writer = None
+        try:
+            from langgraph.config import get_stream_writer
+
+            writer = get_stream_writer()
+        except Exception:
+            writer = None
+        for token in tokens():
+            if writer is not None:
+                writer({"token": token})
+            if not hook.emit(token):
+                break
+            parts.append(token)
+    except Exception:
+        if not parts:
+            fallback = generate_answer(question, context)
+            if prefix:
+                fallback = f"{prefix} {fallback}"
+            if hook.emit(fallback):
+                parts.append(fallback)
+    return {"answer": "".join(parts), "error": ""}
 
 
 def honest_no_context(state: SupportState) -> dict:
@@ -392,6 +427,7 @@ def run_support_agent(
     *,
     run_id: str | None = None,
     session_id: str | None = None,
+    thread_id: str | None = None,
 ) -> dict:
     """Run one support turn, then propose memory only when the criterion says so.
 
@@ -460,9 +496,23 @@ def run_support_agent(
         answer = decision.acknowledgement
     else:
         token = _current_run.set(run_id)
-        config = {"configurable": {"thread_id": run_id}}
+        config = {"configurable": {"thread_id": thread_id or run_id}}
         try:
-            final = support_graph.invoke({"question": followup}, config)
+            from support_agent.stream_hook import current_hook
+
+            if current_hook() is None:
+                final = support_graph.invoke({"question": followup}, config)
+            else:
+                # Custom mode is the fit: this agent calls the model over HTTP,
+                # so `messages` mode has no LangChain chunks to forward.
+                final = {}
+                for item in support_graph.stream(
+                    {"question": followup},
+                    config,
+                    stream_mode=["custom", "values"],
+                ):
+                    if isinstance(item, tuple) and len(item) == 2 and item[0] == "values" and isinstance(item[1], dict):
+                        final = item[1]
         finally:
             _current_run.reset(token)
         answer = str(final.get("answer") or "")
@@ -476,8 +526,12 @@ def run_support_agent(
                 answer = f"{decision.acknowledgement} {answer}".strip()
 
     answer, blocked = screen_output(answer)
+    from support_agent.stream_hook import current_hook
+
+    hook = current_hook()
+    cancelled = hook is not None and hook.stopped()
     proposal_text = ""
-    if not blocked and not error and followup.strip():
+    if not cancelled and not blocked and not error and followup.strip():
         assessment = store.propose(session_id, followup)
         if assessment is not None and assessment.memorable:
             proposal_text = assessment.fact
