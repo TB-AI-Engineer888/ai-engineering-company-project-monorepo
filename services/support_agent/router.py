@@ -15,6 +15,7 @@ if str(_API_DIR) not in sys.path:
 
 from deps import get_current_user
 from support_agent.graph import get_trace, run_support_agent
+from support_agent.rate_limit import query_limiter
 
 logger = logging.getLogger("healthcore.agent")
 agent_router = APIRouter(prefix="/agent", tags=["agent"])
@@ -30,6 +31,8 @@ class AgentQuery(BaseModel):
 @agent_router.post("/query")
 def agent_query(body: AgentQuery, staff: dict = Depends(get_current_user)) -> dict[str, str]:
     logger.info("agent query accepted staff_id=%s", staff.get("uuid"))
+    if not query_limiter.allow(str(staff.get("uuid") or staff.get("id"))):
+        raise HTTPException(status_code=429, detail="Too many agent requests. Wait and try again.")
     try:
         result = run_support_agent(body.question, session_id=body.session_id or None)
     except Exception:

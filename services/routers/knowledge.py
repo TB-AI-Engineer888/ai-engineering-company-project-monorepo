@@ -15,6 +15,7 @@ for _path in (str(_ROOT), str(_SERVICES_DIR), str(_API_DIR)):
 
 from data.pipelines.rag import query as answer_question
 from deps import get_current_user
+from support_agent.rate_limit import query_limiter
 
 knowledge_router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
@@ -26,7 +27,9 @@ class KnowledgeQuery(BaseModel):
 
 
 @knowledge_router.post("/query")
-def knowledge_query(body: KnowledgeQuery, _staff: dict = Depends(get_current_user)) -> dict[str, str]:
+def knowledge_query(body: KnowledgeQuery, staff: dict = Depends(get_current_user)) -> dict[str, str]:
+    if not query_limiter.allow(str(staff.get("uuid") or staff.get("id"))):
+        raise HTTPException(status_code=429, detail="Too many knowledge requests. Wait and try again.")
     try:
         answer = answer_question(body.question.strip())
     except Exception as exc:

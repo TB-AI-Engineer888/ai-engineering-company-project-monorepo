@@ -137,6 +137,12 @@ def forbidden_reason(fact: str) -> str:
     return ""
 
 
+def _without_patient_data(text: str) -> str:
+    if text and forbidden_reason(text) == "patient_data":
+        return "[redacted]"
+    return text
+
+
 def refusal_for(reason: str) -> str:
     if reason == "policy_document":
         return REFUSAL_POLICY
@@ -267,10 +273,10 @@ class MemoryStore:
         reason: str,
     ) -> dict:
         record = {
-            "proposal": proposal,
+            "proposal": _without_patient_data(proposal),
             "outcome": outcome,
-            "originating_message": originating_message,
-            "decision_message": decision_message,
+            "originating_message": _without_patient_data(originating_message),
+            "decision_message": _without_patient_data(decision_message),
             "reason": reason,
             "timestamp": _stamp(),
         }

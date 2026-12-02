@@ -69,7 +69,9 @@ class TraceStore:
 def _snapshot(output: dict) -> dict:
     copied: dict = {}
     for key, value in output.items():
-        if isinstance(value, list):
+        if key == "question":
+            copied[key] = "[redacted]"
+        elif isinstance(value, list):
             copied[key] = [dict(item) if isinstance(item, dict) else item for item in value]
         else:
             copied[key] = value
@@ -440,6 +442,7 @@ def run_support_agent(
         REFUSAL_JAILBREAK,
         REFUSAL_PERSONAL,
         casual_reply,
+        log_decision,
         record,
         route,
         screen_output,
@@ -451,6 +454,7 @@ def run_support_agent(
 
     def _stopped(answer: str, guardrail: str, failure_type: str) -> dict:
         record(guardrail, failure_type)
+        log_decision(run_id, "refused", guardrail)
         TRACE_STORE.start(run_id)
         return {
             "run_id": run_id,
@@ -539,6 +543,12 @@ def run_support_agent(
         elif assessment is not None and not assessment.memorable:
             answer = f"{answer} {refusal_for(assessment.blocked_reason)}".strip()
 
+    if error:
+        log_decision(run_id, "rejected", "invalid_input")
+    elif blocked:
+        log_decision(run_id, "refused", "output_validation")
+    else:
+        log_decision(run_id, "answered", "completed")
     return {
         "run_id": run_id,
         "answer": answer,

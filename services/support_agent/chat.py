@@ -216,6 +216,34 @@ class ChatHub:
                 session.cancel.set()
 
     def _begin_turn(self, session: ChatSession, text: str) -> None:
+        from support_agent.harness import log_decision
+        from support_agent.rate_limit import query_limiter
+
+        if not query_limiter.allow(session.user_id):
+            log_decision(session.session_id, "refused", "rate_limit")
+            with self._lock:
+                user = ChatMessage(_message_id(session._next_message), "user", text, "complete")
+                session._next_message += 1
+                reply = "Too many agent requests. Wait and try again."
+                assistant = ChatMessage(_message_id(session._next_message), "assistant", reply, "complete")
+                session._next_message += 1
+                session.messages.extend((user, assistant))
+                session.sequence += 1
+                sequence = session.sequence
+                session_id = session.session_id
+                message_id = assistant.message_id
+            self.publish(session_id, "user_message", {"session_id": session_id, "text": text})
+            self.publish(
+                session_id,
+                "token_chunk",
+                {"session_id": session_id, "token": reply, "sequence": sequence},
+            )
+            self.publish(
+                session_id,
+                "generation_completed",
+                {"session_id": session_id, "message_id": message_id},
+            )
+            return
         with self._lock:
             if session.cancel is not None:
                 session.cancel.set()
