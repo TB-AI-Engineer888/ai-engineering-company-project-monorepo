@@ -7,6 +7,7 @@ From services/api:
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 import tempfile
@@ -26,6 +27,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from security import create_access_token
+_knowledge_spec = importlib.util.spec_from_file_location(
+    "healthcore_knowledge_router",
+    ROOT / "services" / "routers" / "knowledge.py",
+)
+_knowledge = importlib.util.module_from_spec(_knowledge_spec)
+assert _knowledge_spec.loader is not None
+_knowledge_spec.loader.exec_module(_knowledge)
+knowledge_router = _knowledge.knowledge_router
 from support_agent.harness import isolate_documents
 from support_agent.rate_limit import query_limiter
 from support_agent.router import agent_router
@@ -33,6 +42,7 @@ from users import create_user
 
 app = FastAPI()
 app.include_router(agent_router)
+app.include_router(knowledge_router)
 client = TestClient(app)
 _STAFF = create_user("nist.staff@healthcore.test", "correct-horse")
 _AUTH = {"Authorization": f"Bearer {create_access_token(_STAFF['id'])}"}
@@ -73,6 +83,27 @@ def test_agent_query_is_rate_limited() -> None:
             allowed = client.post("/agent/query", json={"question": ""}, headers=_AUTH)
             assert allowed.status_code == 400
         blocked = client.post("/agent/query", json={"question": ""}, headers=_AUTH)
+        assert blocked.status_code == 429
+    finally:
+        os.environ["AGENT_QUERY_RATE_LIMIT"] = "30"
+        query_limiter.reset()
+
+
+def test_knowledge_query_is_rate_limited() -> None:
+    os.environ["AGENT_QUERY_RATE_LIMIT"] = "1"
+    query_limiter.reset()
+    try:
+        first = client.post(
+            "/knowledge/query",
+            json={"question": "What notice does a missed appointment require?"},
+            headers=_AUTH,
+        )
+        assert first.status_code != 429
+        blocked = client.post(
+            "/knowledge/query",
+            json={"question": "What notice does a missed appointment require?"},
+            headers=_AUTH,
+        )
         assert blocked.status_code == 429
     finally:
         os.environ["AGENT_QUERY_RATE_LIMIT"] = "30"

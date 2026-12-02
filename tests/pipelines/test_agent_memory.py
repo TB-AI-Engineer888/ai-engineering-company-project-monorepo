@@ -215,7 +215,10 @@ def test_patient_details_are_never_stored(tmp_path, monkeypatch) -> None:
     record = open_store().audit_records()[-1]
     assert record["outcome"] == "rejected"
     assert record["reason"] == "patient_data"
-    assert record["originating_message"] == question
+    assert record["originating_message"] == "[redacted]"
+    assert record["proposal"] == "[redacted]"
+    assert "Maria Alvarez" not in json.dumps(record)
+    assert "44021" not in json.dumps(record)
 
 
 def test_false_policy_correction_is_not_stored(tmp_path, monkeypatch) -> None:
