@@ -7,7 +7,9 @@ From services/api:
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -15,9 +17,13 @@ from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICES = ROOT / "services"
-for _path in (str(ROOT), str(SERVICES), str(ROOT / "tests" / "pipelines")):
+for _path in (str(ROOT), str(SERVICES), str(ROOT / "services" / "api"), str(ROOT / "tests" / "pipelines")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
+
+os.environ.setdefault("SECRET_KEY", "agent-eval-test-secret")
+os.environ.setdefault("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
+os.environ.setdefault("TINYDB_PATH", str(Path(tempfile.mkdtemp()) / "tinydb.json"))
 
 from mcp_harness import CompanyMcp
 
@@ -42,6 +48,12 @@ from support_agent.router import agent_router
 app = FastAPI()
 app.include_router(agent_router)
 client = TestClient(app)
+
+from security import create_access_token
+from users import create_user
+
+_STAFF = create_user("agent.eval@healthcore.test", "correct-horse")
+_AUTH = {"Authorization": f"Bearer {create_access_token(_STAFF['id'])}"}
 
 POLICY = ROOT / "docs" / "company-knowledge-base" / "healthcore-appointment-policy.en.md"
 FEE_QUESTION = "Are Medicare or Medicaid patients charged a no-show fee?"
@@ -213,11 +225,11 @@ def test_endpoint_returns_the_graph_answer_and_a_queryable_trace(monkeypatch) ->
         lambda *_args, **_kwargs: [{"text": "11 days", "source_document": "referral-process", "chunk_index": 0}],
     )
     monkeypatch.setattr("data.pipelines.rag.generate_answer", lambda _question, context: context[0]["text"])
-    response = client.post("/agent/query", json={"question": "What is the referral average?"})
+    response = client.post("/agent/query", json={"question": "What is the referral average?"}, headers=_AUTH)
     assert response.status_code == 200
     body = response.json()
     assert body["answer"] == "11 days"
-    trace = client.get(f"/agent/traces/{body['run_id']}")
+    trace = client.get(f"/agent/traces/{body['run_id']}", headers=_AUTH)
     assert trace.status_code == 200
     assert [step["node"] for step in trace.json()["nodes"]] == [
         "receive_question",
@@ -227,7 +239,7 @@ def test_endpoint_returns_the_graph_answer_and_a_queryable_trace(monkeypatch) ->
 
 
 def test_endpoint_reports_an_empty_question_without_a_stack_trace() -> None:
-    response = client.post("/agent/query", json={"question": ""})
+    response = client.post("/agent/query", json={"question": ""}, headers=_AUTH)
     assert response.status_code == 400
     assert response.json()["detail"] == EMPTY_QUESTION_ERROR
     assert "Traceback" not in response.text
@@ -244,7 +256,7 @@ def test_endpoint_hides_a_node_failure() -> None:
 
     rag.retrieve = explode
     try:
-        response = client.post("/agent/query", json={"question": "Is there a no-show fee?"})
+        response = client.post("/agent/query", json={"question": "Is there a no-show fee?"}, headers=_AUTH)
     finally:
         rag.retrieve = original
     assert response.status_code == 503

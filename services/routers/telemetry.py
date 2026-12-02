@@ -3,9 +3,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from deps import get_current_user
 from settings import telemetry_endpoint
 from telemetry.report import PeriodError, cached_report, resolve_period
 
@@ -53,7 +54,11 @@ def receive_events(body: TelemetryBatch) -> dict[str, int]:
 
 
 @telemetry_router.get("/report")
-def telemetry_report(start_date: str | None = None, end_date: str | None = None) -> dict:
+def telemetry_report(
+    start_date: str | None = None,
+    end_date: str | None = None,
+    _staff: dict = Depends(get_current_user),
+) -> dict:
     try:
         start, end = resolve_period(start_date, end_date)
     except PeriodError as exc:

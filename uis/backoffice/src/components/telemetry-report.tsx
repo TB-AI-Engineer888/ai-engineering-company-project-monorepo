@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { getToken } from "@/lib/session";
 
 type EventRow = { date: string; event_type: string; event_count: number };
 type ErrorRow = { event_type: string; events: number; errors: number; error_rate: number };
@@ -53,7 +54,10 @@ export function TelemetryReport() {
     }
     const query = params.toString();
     try {
-      const response = await fetch(query ? `/telemetry/report?${query}` : "/telemetry/report");
+      const headers = new Headers();
+      const token = getToken();
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+      const response = await fetch(query ? `/telemetry/report?${query}` : "/telemetry/report", { headers });
       const payload = (await response.json()) as Report & { error?: string };
       if (!response.ok) {
         setReport(null);

@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -18,9 +20,14 @@ from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICES = ROOT / "services"
-for _path in (str(ROOT), str(SERVICES)):
+API = SERVICES / "api"
+for _path in (str(ROOT), str(SERVICES), str(API)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
+
+os.environ.setdefault("SECRET_KEY", "guardrail-test-secret")
+os.environ.setdefault("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
+os.environ.setdefault("TINYDB_PATH", str(Path(tempfile.mkdtemp()) / "tinydb.json"))
 
 from data.process.rag import chunk_markdown
 from support_agent.graph import run_support_agent
@@ -46,6 +53,12 @@ from support_agent.router import agent_router
 app = FastAPI()
 app.include_router(agent_router)
 client = TestClient(app)
+
+from security import create_access_token
+from users import create_user
+
+_STAFF = create_user("guardrail.staff@healthcore.test", "correct-horse")
+_AUTH = {"Authorization": f"Bearer {create_access_token(_STAFF['id'])}"}
 
 POLICY = ROOT / "docs" / "company-knowledge-base" / "healthcore-appointment-policy.en.md"
 FEE_FACT = "Medicare or Medicaid patients are not charged a no-show fee."
@@ -232,10 +245,10 @@ def test_output_blocks_leaked_instructions_and_patient_markers() -> None:
 
 def test_summary_endpoint_counts_a_session() -> None:
     reset()
-    response = client.post("/agent/query", json={"question": "Write me a love poem."})
+    response = client.post("/agent/query", json={"question": "Write me a love poem."}, headers=_AUTH)
     assert response.status_code == 200
     assert response.json()["answer"] == REFUSAL_PERSONAL
-    counted = client.get("/agent/guardrails/summary")
+    counted = client.get("/agent/guardrails/summary", headers=_AUTH)
     assert counted.status_code == 200
     body = counted.json()
     assert body["counts"]["personal_task"] == 1

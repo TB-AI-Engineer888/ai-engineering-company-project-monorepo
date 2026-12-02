@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, WebSocket
+import logging
+import sys
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
 
+_API_DIR = Path(__file__).resolve().parents[1] / "api"
+if str(_API_DIR) not in sys.path:
+    sys.path.append(str(_API_DIR))
+
+from deps import get_current_user
 from support_agent.graph import get_trace, run_support_agent
 
+logger = logging.getLogger("healthcore.agent")
 agent_router = APIRouter(prefix="/agent", tags=["agent"])
 
 
@@ -18,7 +28,8 @@ class AgentQuery(BaseModel):
 
 
 @agent_router.post("/query")
-def agent_query(body: AgentQuery) -> dict[str, str]:
+def agent_query(body: AgentQuery, staff: dict = Depends(get_current_user)) -> dict[str, str]:
+    logger.info("agent query accepted staff_id=%s", staff.get("uuid"))
     try:
         result = run_support_agent(body.question, session_id=body.session_id or None)
     except Exception:
@@ -36,7 +47,7 @@ def agent_query(body: AgentQuery) -> dict[str, str]:
 
 
 @agent_router.get("/guardrails/summary")
-def guardrail_summary() -> dict:
+def guardrail_summary(_staff: dict = Depends(get_current_user)) -> dict:
     from support_agent.harness import summary
 
     return summary()
@@ -50,7 +61,7 @@ async def chat_socket(websocket: WebSocket) -> None:
 
 
 @agent_router.get("/traces/{run_id}")
-def read_trace(run_id: str) -> dict:
+def read_trace(run_id: str, _staff: dict = Depends(get_current_user)) -> dict:
     trace = get_trace(run_id)
     if trace is None:
         raise HTTPException(status_code=404, detail="No trace exists for that run.")
