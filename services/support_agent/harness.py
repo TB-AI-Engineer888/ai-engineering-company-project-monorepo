@@ -106,6 +106,10 @@ def reset() -> None:
     _EVENTS.clear()
 
 
+def log_decision(run_id: str, action: str, reason: str) -> None:
+    logger.info("agent action=%s reason=%s run_id=%s", action, reason, run_id)
+
+
 def record(guardrail: str, failure_type: str) -> None:
     if failure_type not in {"structural", "content", "security"}:
         raise ValueError(f"Unknown failure type: {failure_type}")
