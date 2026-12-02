@@ -1,0 +1,7 @@
+# Default deny. Open only SSH and the two HealthCore application ports.
+# The database, Qdrant, and model admin ports are not listed.
+
+default deny incoming
+allow 22/tcp
+allow 43123/tcp
+allow 43180/tcp

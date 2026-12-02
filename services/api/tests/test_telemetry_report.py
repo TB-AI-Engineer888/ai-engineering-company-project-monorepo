@@ -19,9 +19,16 @@ sys.path.insert(0, str(ROOT / "services"))
 sys.path.insert(0, str(ROOT / "services" / "api"))
 
 from main import app  # noqa: E402
+from security import create_access_token  # noqa: E402
 from telemetry import analysis, report  # noqa: E402
+from users import create_user  # noqa: E402
 
 client = TestClient(app)
+
+
+def _auth() -> dict[str, str]:
+    staff = create_user("telemetry.report@healthcore.test", "correct-horse")
+    return {"Authorization": f"Bearer {create_access_token(staff['id'])}"}
 
 
 def test_report_defaults_to_seven_days(monkeypatch) -> None:
@@ -37,7 +44,7 @@ def test_report_defaults_to_seven_days(monkeypatch) -> None:
     monkeypatch.setattr(analysis, "auth_failure_rate", capture)
     report.clear_cache()
 
-    response = client.get("/telemetry/report")
+    response = client.get("/telemetry/report", headers=_auth())
     assert response.status_code == 200
     body = response.json()
     assert set(body) == {"period", "metrics"}
@@ -68,8 +75,9 @@ def test_report_cache_skips_a_second_calculation(monkeypatch) -> None:
     report.clear_cache()
 
     params = {"start_date": "2026-11-11T00:00:00Z", "end_date": "2026-11-18T00:00:00Z"}
-    first = client.get("/telemetry/report", params=params)
-    second = client.get("/telemetry/report", params=params)
+    headers = _auth()
+    first = client.get("/telemetry/report", params=params, headers=headers)
+    second = client.get("/telemetry/report", params=params, headers=headers)
     assert first.status_code == 200
     assert second.json() == first.json()
     assert calls["n"] == 1
@@ -77,13 +85,14 @@ def test_report_cache_skips_a_second_calculation(monkeypatch) -> None:
     later = client.get(
         "/telemetry/report",
         params={"start_date": "2026-11-12T00:00:00Z", "end_date": "2026-11-18T00:00:00Z"},
+        headers=headers,
     )
     assert later.status_code == 200
     assert calls["n"] == 2
 
 
 def test_report_rejects_a_single_bound() -> None:
-    response = client.get("/telemetry/report", params={"start_date": "2026-11-11T00:00:00Z"})
+    response = client.get("/telemetry/report", params={"start_date": "2026-11-11T00:00:00Z"}, headers=_auth())
     assert response.status_code == 422
 
 
@@ -91,5 +100,6 @@ def test_report_rejects_an_inverted_window() -> None:
     response = client.get(
         "/telemetry/report",
         params={"start_date": "2026-11-18T00:00:00Z", "end_date": "2026-11-11T00:00:00Z"},
+        headers=_auth(),
     )
     assert response.status_code == 422
